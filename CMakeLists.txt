@@ -19,6 +19,7 @@ set(PS2_RUNTIME_LIB "" CACHE FILEPATH "libps2runtime.a built earlier from this s
 # ps2run.exe with no DLL next to it (SDL2 and winpthread linked in): the single-file pack (scripts/extract_disc.py bundle). The normal Windows build
 # keeps SDL2.dll beside the program.
 option(PS2_WIN_STATIC "Link ps2run.exe fully static, for the single-file pack" OFF)
+option(PS2_REQUIRE_WINDOW "Require SDL2 window support in the game runner" OFF)
 
 if(WIN32)
     add_link_options(-static-libgcc -static-libstdc++)
@@ -802,6 +803,9 @@ if(PS2_GENERATED)
         set(SDL2_NO_MWINDOWS ON)
     endif()
     find_package(SDL2 QUIET)
+    if(PS2_REQUIRE_WINDOW AND NOT SDL2_FOUND)
+        message(FATAL_ERROR "SDL2 development files are required for a playable runner. Install SDL2 development files and rebuild (on SteamOS, build on a system with SDL2 development files).")
+    endif()
     if(SDL2_FOUND AND NOT EMSCRIPTEN)
         target_sources(ps2run PRIVATE host/window.cpp host/keymap.cpp host/quickmenu.cpp host/stretch.cpp)
         target_compile_definitions(ps2run PRIVATE PS2_WINDOW)

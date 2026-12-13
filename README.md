@@ -236,6 +236,10 @@ For a prebuilt x86-64 Linux tool package, run **Linux build** from GitHub Action
 translator tools, source, wgpu-native and a built runtime library; `port.sh` builds a runtime and runner for your game on
 your own machine, so the prerequisites above are still needed. The package is built on Ubuntu 24.04.
 
+For a playable game or single-file bundle, SDL2 development files must be installed on the machine building the game.
+If a bundle was built without window support, rebuild the game with SDL2 available and make the bundle again.
+For headless-only development without SDL2, set `PS2_HEADLESS_BUILD=1` when running `port.sh`.
+
 **macOS:** [n0madic](https://github.com/n0madic) is the macOS maintainer: builds and tests it on an Apple Silicon Mac and looks after Mac issues and pull requests. GitHub also builds every change on macOS.
 
 ## Playing

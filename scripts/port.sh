@@ -226,9 +226,11 @@ fi
 build_native() {
   . "$here/cxx.sh"
   shared_runtime
-  config="${cxx_flags[*]} ${runtime_lib:-own runtime}"
+  local require_window=ON
+  [ "${PS2_HEADLESS_BUILD:-0}" != 1 ] || require_window=OFF
+  config="window=$require_window ${cxx_flags[*]} ${runtime_lib:-own runtime}"
   if [ ! -f "$native/build.ninja" ] || [ "$(cat "$native/.port-config" 2> /dev/null)" != "$config" ]; then
-    cmake -S "$ROOT" -B "$native" -G Ninja -DCMAKE_BUILD_TYPE=$build_type "${cxx_flags[@]}" -DPS2_GENERATED="$generated" -DPS2_RUNTIME_LIB="$runtime_lib" > /dev/null
+    cmake -S "$ROOT" -B "$native" -G Ninja -DCMAKE_BUILD_TYPE=$build_type "${cxx_flags[@]}" -DPS2_GENERATED="$generated" -DPS2_RUNTIME_LIB="$runtime_lib" -DPS2_REQUIRE_WINDOW="$require_window" > /dev/null
     echo "$config" > "$native/.port-config"
   fi
   # a unit that crashes the compiler is built again a step lower (scripts/build_units.sh); a real error stops here as before

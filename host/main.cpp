@@ -915,6 +915,11 @@ int main(int argc, char **argv) {
     }
 #ifdef PS2_WINDOW
     if (use_self_bundle && !window && ps2::g_options.max_frames == 0) window = true;  // a double-click plays
+#else
+    if (use_self_bundle && ps2::g_options.max_frames == 0) {
+        std::fprintf(stderr, "[window] this bundled runner was built without SDL2 window support; install SDL2 development files, rebuild the game and make the bundle again\n");
+        return 1;
+    }
 #endif
     std::sort(ps2::g_options.frame_capture_frames.begin(), ps2::g_options.frame_capture_frames.end());
     ps2::g_options.frame_capture_frames.erase(

@@ -61,6 +61,25 @@ def main():
         env['PS2_EE_LIVE'] = str(work / 'external-cache')
         external = run([exe, elf, '--disc', iso, '--frames', '30'], cwd=cwd, env=env)
         assert 'stopped after 30 frames' in external, external
+        # A playable build must not silently lose its window when SDL2 is missing.
+        no_sdl_args = ['cmake', '-S', ROOT, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release',
+                       f'-DCMAKE_CXX_COMPILER={args.cxx}', f'-DPS2_GENERATED={generated}',
+                       f'-DPS2_RUNTIME_LIB={args.runtime.resolve()}', '-DCMAKE_DISABLE_FIND_PACKAGE_SDL2=TRUE']
+        rejected = run(no_sdl_args + ['-B', work / 'requires-window', '-DPS2_REQUIRE_WINDOW=ON'], expected=1)
+        assert 'SDL2 development files are required' in rejected, rejected
+        headless_build = work / 'headless-build'
+        run(no_sdl_args + ['-B', headless_build])
+        run(['ninja', '-C', headless_build, '-j2', 'ps2run'])
+        headless = headless_build / exe.name
+        extracted = work / 'extracted'
+        toolkit = ROOT / 'tools/ps2_disc_toolkit/cli.py'
+        run([sys.executable, toolkit, 'extract', iso, extracted])
+        bundle = work / ('bundle.exe' if os.name == 'nt' else 'bundle')
+        run([sys.executable, toolkit, 'bundle', '--binary', headless, '--disc', extracted, '--out', bundle])
+        refused = run([bundle], expected=1, cwd=cwd, env=env)
+        assert 'built without SDL2 window support' in refused, refused
+        bounded = run([bundle, '--frames', '30'], cwd=cwd, env=env)
+        assert 'stopped after 30 frames' in bounded, bounded
         # The linked runner contains translated code, but no copy of the ELF and no remaining host file.
         elf.unlink()
         env['PS2_EE_LIVE'] = str(work / 'disc-cache')
