@@ -134,7 +134,7 @@ std::string g_state_path;
 void (*g_state_complete)(bool, bool) = nullptr;
 RollbackSnapshot *g_rollback_snapshot = nullptr;
 void (*g_rollback_complete)(bool) = nullptr;
-std::uint64_t g_rollback_target_frame = 0;
+std::atomic<std::uint64_t> g_rollback_target_frame{0};
 std::function<void()> g_rollback_audio_flush;
 
 std::atomic<std::uint32_t> g_video_options{0};
@@ -159,7 +159,10 @@ void run_due_events() {
 }
 
 bool state_operation_ready(int operation) {
-    return operation && kernel::state_safe() && (operation != 3 || g_frames >= g_rollback_target_frame);
+    if (!operation || !kernel::state_safe()) return false;
+    if (operation != 3) return true;
+    const std::uint64_t target = g_rollback_target_frame.load(std::memory_order_acquire);
+    return target && g_frames >= target;
 }
 
 void refill(Cpu &c) {
@@ -391,6 +394,9 @@ void path1_vblank_hand_on();
 
 void vblank() {
     ++g_frames;
+    if (g_state_operation.load(std::memory_order_acquire) == 3 &&
+        g_rollback_target_frame.load(std::memory_order_relaxed) == 0)
+        g_rollback_target_frame.store(g_frames, std::memory_order_release);
     crash::test_poll(crash::Thread::Game);
     // Offline EE cache preparation: capture only explicitly requested frames.
     // Disabled for normal runs; the filenames retain the frame and address so
@@ -605,7 +611,7 @@ bool request_rollback_snapshot(bool restore, RollbackSnapshot *snapshot, void (*
     if (g_state_operation.load(std::memory_order_acquire)) return false;
     g_rollback_snapshot = snapshot;
     g_rollback_complete = complete;
-    g_rollback_target_frame = restore ? g_frames : (g_frames == UINT64_MAX ? UINT64_MAX : g_frames + 1);
+    g_rollback_target_frame.store(0, std::memory_order_relaxed);
     g_state_operation.store(restore ? 4 : 3, std::memory_order_release);
     return true;
 }
@@ -1297,7 +1303,7 @@ int run() {
     while (!g_halted) {
         core_sample(Who::Emulation);
         if (const int operation = g_state_operation.load(std::memory_order_acquire);
-            operation && kernel::state_safe() && (operation != 3 || g_frames >= g_rollback_target_frame)) {
+            state_operation_ready(operation)) {
             // Request fields stay immutable until completion; never serialize
             // from the browser thread while the emulated CPUs are running.
             bool success = false;
