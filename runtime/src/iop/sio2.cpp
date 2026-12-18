@@ -915,6 +915,7 @@ void flush_cards_now(bool hurry) {
 // the copy could not be written.
 int save_card_after_crash(const char **where) {
     Card &c = g_card;
+    if (ps2::rollback_session_active()) return 0;
     if (!c.present || !c.dirty || c.crash_file.empty()) return 0;
     std::unique_lock<std::mutex> hold(c.lock, std::defer_lock);
     for (int i = 0; i < 100 && !hold.try_lock(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
