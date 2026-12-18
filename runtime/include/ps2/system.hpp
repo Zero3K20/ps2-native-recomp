@@ -149,6 +149,24 @@ void halt(const std::string &reason);
 bool save_state(const std::string &path);
 bool load_state(const std::string &path);
 bool load_state(const std::uint8_t *data, std::size_t size);
+struct RollbackSnapshot {
+    std::uint64_t frame = 0;
+    std::vector<std::uint8_t> machine;
+    std::vector<std::uint8_t> memory_card;
+    bool has_memory_card = false;
+};
+// Requests a complete in-memory snapshot or restore. Capture waits for the next frame boundary and a state-safe point; restore
+// runs at the next state-safe point. `snapshot` must remain alive until `complete` is called. Restore also restores the memory card,
+// reapplies patches, and enables replay side-effect suppression until set_rollback_replaying(false).
+bool request_rollback_snapshot(bool restore, RollbackSnapshot *snapshot, void (*complete)(bool));
+// Side-effect policy for deterministic resimulation: suppress host audio, presentation, and memory-card disk commits.
+void set_rollback_replaying(bool replaying);
+bool rollback_replaying();
+// Keep memory-card changes in the emulated image for the session; turn off before committing its final image to disk.
+void set_rollback_session_active(bool active);
+bool rollback_session_active();
+// The host installs this once its audio queue exists; entering replay flushes already queued samples from the abandoned timeline.
+void set_rollback_audio_flush(std::function<void()> flush);
 bool halted();
 const std::string &halt_reason();
 std::uint64_t frame_count();

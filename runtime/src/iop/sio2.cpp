@@ -887,6 +887,7 @@ void write_card(bool hurry) {
 // every frame: the file is written 50 frames after the card was last changed (a game writes it in many small steps)
 void flush_cards() {
     Card &c = g_card;
+    if (ps2::rollback_session_active()) return;
     test_hook(c);
     if (!c.dirty || c.quiet.fetch_add(1) + 1 < 50) return;
     write_card(false);
@@ -895,7 +896,7 @@ void flush_cards() {
 // the end of the run (the window was closed, the frame limit was reached, the game stopped, Ctrl+C): the card file is written now
 // if the card changed after the last write
 void flush_cards_now(bool hurry) {
-    write_card(hurry);
+    if (!ps2::rollback_session_active()) write_card(hurry);
     Card &c = g_card;
     const std::uint64_t used = c.reads + c.writes + c.erases;
     if (!hurry && used != c.reported) {  // what the game did with the card, so a log tells at a glance whether it ever saved
@@ -934,6 +935,16 @@ bool card_image(std::vector<std::uint8_t> &out, bool wait) {
         for (int i = 0; i < 40 && !hold.try_lock(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
     if (!hold.owns_lock()) return false;
     out = c.data;
+    return true;
+}
+
+bool restore_card_image(const std::vector<std::uint8_t> &image) {
+    Card &c = g_card;
+    if (image.size() != kCardBytes || !c.present) return false;
+    std::lock_guard<std::mutex> hold(c.lock);
+    c.data = image;
+    c.dirty.store(true, std::memory_order_relaxed);
+    c.quiet.store(0, std::memory_order_relaxed);
     return true;
 }
 

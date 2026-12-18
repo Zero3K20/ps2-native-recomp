@@ -2074,6 +2074,7 @@ std::uint32_t g_present_frame = 0;
 std::uint32_t present_frame() { return g_present_frame; }
 
 void post_present() {
+    if (ps2::rollback_replaying()) return;
     const DisplayRegs regs = display_regs();
     queue::post(queue::kPresent, static_cast<std::uint32_t>(frame_count()), 0, &regs, sizeof regs);
     ++g_posted_presents;

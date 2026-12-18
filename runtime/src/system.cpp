@@ -5,7 +5,9 @@
 #include "gs/gs.hpp"
 #include "gs/queue.hpp"
 #include "hw.hpp"
+#ifdef PS2_GPU
 #include "gs/gpu/hwdraw.hpp"
+#endif
 #include "interp.hpp"
 #include "iop/iop.hpp"
 #include "iop/sif.hpp"
@@ -118,6 +120,8 @@ std::uint64_t g_slices = 0;  // slices begun (slice_number)
 std::int64_t g_ee_speed = 100;
 std::vector<Event> g_events;
 std::atomic<bool> g_halted{false};  // set by the window thread when it is closed, read by the emulation thread (and the vector unit loops)
+std::atomic<bool> g_rollback_replay{false};
+std::atomic<bool> g_rollback_session{false};
 std::string g_halt_reason;
 std::uint64_t g_frames = 0;
 std::uint64_t g_iop_synced = 0;
@@ -128,6 +132,10 @@ std::atomic<int> g_state_operation{0};
 std::mutex g_state_mutex;
 std::string g_state_path;
 void (*g_state_complete)(bool, bool) = nullptr;
+RollbackSnapshot *g_rollback_snapshot = nullptr;
+void (*g_rollback_complete)(bool) = nullptr;
+std::uint64_t g_rollback_target_frame = 0;
+std::function<void()> g_rollback_audio_flush;
 
 std::atomic<std::uint32_t> g_video_options{0};
 std::atomic<std::uint32_t> g_video_scale{1};
@@ -148,6 +156,10 @@ void run_due_events() {
         g_events.erase(it);
         action();
     }
+}
+
+bool state_operation_ready(int operation) {
+    return operation && kernel::state_safe() && (operation != 3 || g_frames >= g_rollback_target_frame);
 }
 
 void refill(Cpu &c) {
@@ -562,7 +574,8 @@ std::uint64_t scheduled_at(int event) {
 bool preempt(Cpu &c) {
     run_due_events();
     refill(c);
-    return g_halted || g_state_request || g_state_operation.load(std::memory_order_relaxed) || kernel::must_unwind();
+    return g_halted || g_state_request ||
+           state_operation_ready(g_state_operation.load(std::memory_order_relaxed)) || kernel::must_unwind();
 }
 
 void halt(const std::string &reason) {
@@ -585,6 +598,26 @@ bool request_state_operation(bool loading, const char *path, void (*complete)(bo
     g_state_operation.store(loading ? 2 : 1, std::memory_order_release);
     return true;
 }
+
+bool request_rollback_snapshot(bool restore, RollbackSnapshot *snapshot, void (*complete)(bool)) {
+    if (!snapshot || !complete) return false;
+    std::lock_guard<std::mutex> lock(g_state_mutex);
+    if (g_state_operation.load(std::memory_order_acquire)) return false;
+    g_rollback_snapshot = snapshot;
+    g_rollback_complete = complete;
+    g_rollback_target_frame = restore ? g_frames : (g_frames == UINT64_MAX ? UINT64_MAX : g_frames + 1);
+    g_state_operation.store(restore ? 4 : 3, std::memory_order_release);
+    return true;
+}
+
+void set_rollback_replaying(bool replaying) {
+    const bool was_replaying = g_rollback_replay.exchange(replaying, std::memory_order_acq_rel);
+    if (replaying && !was_replaying && g_rollback_audio_flush) g_rollback_audio_flush();
+}
+bool rollback_replaying() { return g_rollback_replay.load(std::memory_order_acquire); }
+void set_rollback_session_active(bool active) { g_rollback_session.store(active, std::memory_order_release); }
+bool rollback_session_active() { return g_rollback_session.load(std::memory_order_acquire); }
+void set_rollback_audio_flush(std::function<void()> flush) { g_rollback_audio_flush = std::move(flush); }
 
 void set_video_options(std::uint32_t options) { g_video_options.store(options, std::memory_order_relaxed); }
 std::uint32_t video_options() { return g_video_options.load(std::memory_order_relaxed); }
@@ -1263,16 +1296,51 @@ int run() {
     if (!g_resumed) set_budget(c, kMaxSlice);
     while (!g_halted) {
         core_sample(Who::Emulation);
-        if (const int operation = g_state_operation.load(std::memory_order_acquire)) {
+        if (const int operation = g_state_operation.load(std::memory_order_acquire);
+            operation && kernel::state_safe() && (operation != 3 || g_frames >= g_rollback_target_frame)) {
             // Request fields stay immutable until completion; never serialize
             // from the browser thread while the emulated CPUs are running.
-            const bool loading = operation == 2;
-            const bool success = loading ? load_state(g_state_path) : save_state(g_state_path);
+            bool success = false;
+            const bool rollback_operation = operation == 3 || operation == 4;
+            const bool loading = operation == 2 || operation == 4;
+            if (rollback_operation) {
+                RollbackSnapshot *snapshot = g_rollback_snapshot;
+                try {
+                    if (operation == 3) {
+                        state::Writer writer;
+                        machine_state(writer);
+                        snapshot->machine = std::move(writer.out);
+                        snapshot->frame = g_frames;
+                        snapshot->has_memory_card = iop::sio2::card_image(snapshot->memory_card, true);
+                        if (!snapshot->has_memory_card) snapshot->memory_card.clear();
+                        success = true;
+                    } else if (snapshot && !snapshot->machine.empty()) {
+                        set_rollback_replaying(true);
+                        success = load_state(snapshot->machine.data(), snapshot->machine.size());
+                    }
+                    if (operation == 4 && success) {
+                        success = !snapshot->has_memory_card || iop::sio2::restore_card_image(snapshot->memory_card);
+                        if (!success) halt("Rollback snapshot memory-card state could not be restored.");
+                    }
+                    if (operation == 4 && !success) halt("Rollback state could not be restored safely.");
+                } catch (const std::exception &e) {
+                    std::fprintf(stderr, "[rollback] state operation failed: %s\n", e.what());
+                }
+            } else {
+                success = loading ? load_state(g_state_path) : save_state(g_state_path);
+            }
             const auto complete = g_state_complete;
+            const auto rollback_complete = g_rollback_complete;
+            g_rollback_snapshot = nullptr;
+            g_rollback_complete = nullptr;
             g_state_operation.store(0, std::memory_order_release);
-            if (complete) complete(loading, success);
+            if (rollback_operation) {
+                if (rollback_complete) rollback_complete(success);
+            } else if (complete) {
+                complete(loading, success);
+            }
             // A malformed state may have partially replaced machine memory.
-            if (loading && !success) halt("Quick load failed. Reload the player to continue safely.");
+            if (!rollback_operation && loading && !success) halt("Quick load failed. Reload the player to continue safely.");
             if (g_halted) break;
         }
         if (g_state_request) {
@@ -1295,7 +1363,8 @@ int run() {
         for (;;) {
             dispatch(c, 0, 0);
             if ((c.pc & kUnwind) || c.budget <= 0 || c.pc == kIdle || c.pc == kHandlerReturn ||
-                g_halted || g_state_request || g_state_operation.load(std::memory_order_relaxed) || kernel::must_unwind())
+                g_halted || g_state_request ||
+                state_operation_ready(g_state_operation.load(std::memory_order_relaxed)) || kernel::must_unwind())
                 break;
         }
     }
@@ -1344,7 +1413,9 @@ bool present_frame() { return gs::present(); }
 void read_switches() {
     kernel::g_trace_irq = std::getenv("PS2_TRACE_INTC") != nullptr;  // PS2_TRACE_INTC=1: the interrupt trace
     read_dispatch_switches();                                          // PS2_INTERP_RANGE
+#ifdef PS2_GPU
     gs::gpu::hw::read_switches();                                      // PS2_GPU_HW_MEMLOG
+#endif
     iop::sio2::read_switches();                                        // PS2_MULTITAP
 }
 void init_graphics() { gs::init(); }
@@ -1440,6 +1511,7 @@ Rendered render_pending(bool surface, const std::function<void(const std::uint32
     core_sample(Who::Render);
     crash::test_poll(crash::Thread::Gpu);
     return gs::render_pending([&](const gs::DisplayRegs &regs) {
+        if (rollback_replaying()) return;
         quick::on_present(regs);  // the picture for an F9 report is taken here, on the thread that may read the GPU
         if (before_present) before_present();
         if (surface) {

@@ -1981,6 +1981,7 @@ bool open_window(bool fullscreen) {
     if (const double limit = std::atof(stretch_max.c_str()); limit >= 1.5 && limit <= 20.0) config.max_ratio = limit;
     static ps2sound::SoundPipe pipe(config);
     g_pipe = &pipe;
+    ps2::set_rollback_audio_flush([] { if (g_pipe) g_pipe->flush(); });
     want.callback = audio_callback;
     g_audio = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);
     if (g_audio) {
