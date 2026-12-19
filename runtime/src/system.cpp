@@ -1945,15 +1945,15 @@ bool rollback_compare_snapshot_hash(std::uint64_t frame, std::uint64_t remote_ha
 }
 
 bool rollback_make_state_hash_packet(std::uint64_t frame, std::vector<std::uint8_t> &bytes) {
-    std::uint64_t session = 0;
+    std::array<std::uint8_t, rollback::kStateHashPacketSize> encoded{};
     {
-        std::lock_guard<std::mutex> hold(g_rollback_input_lock);
-        if (!g_rollback_inputs || !g_rollback_network_session) return false;
-        session = g_rollback_network_session;
+        std::scoped_lock hold(g_rollback_input_lock, g_rollback_snapshots_lock);
+        std::uint64_t hash = 0;
+        if (!g_rollback_inputs || !g_rollback_network_session || !g_rollback_snapshots ||
+            !g_rollback_snapshots->hash(frame, hash))
+            return false;
+        encoded = rollback::encode_state_hash_packet({g_rollback_network_session, frame, hash});
     }
-    std::uint64_t hash = 0;
-    if (!rollback_snapshot_hash(frame, hash)) return false;
-    const auto encoded = rollback::encode_state_hash_packet({session, frame, hash});
     bytes.assign(encoded.begin(), encoded.end());
     return true;
 }
@@ -1962,11 +1962,14 @@ bool rollback_receive_state_hash_packet(std::span<const std::uint8_t> bytes, boo
     rollback::StateHashPacket packet;
     if (!rollback::decode_state_hash_packet(bytes, packet)) return false;
     {
-        std::lock_guard<std::mutex> hold(g_rollback_input_lock);
-        if (!g_rollback_inputs || !g_rollback_network_session || packet.session != g_rollback_network_session)
+        std::scoped_lock hold(g_rollback_input_lock, g_rollback_snapshots_lock);
+        std::uint64_t local_hash = 0;
+        if (!g_rollback_inputs || !g_rollback_network_session || packet.session != g_rollback_network_session ||
+            !g_rollback_snapshots || !g_rollback_snapshots->hash(packet.frame, local_hash))
             return false;
+        matches = local_hash == packet.hash;
     }
-    return rollback_compare_snapshot_hash(packet.frame, packet.hash, matches);
+    return true;
 }
 
 bool rollback_request_restore_for_input(std::uint64_t input_frame, RollbackSnapshot *storage, void (*complete)(bool)) {

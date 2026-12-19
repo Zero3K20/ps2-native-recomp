@@ -41,17 +41,19 @@ int main() {
     ok &= check(!ps2::rollback_snapshot_hash(0, state_hash) &&
                     !ps2::rollback_compare_snapshot_hash(0, state_hash, hashes_match),
                 "runtime hash comparison rejects frames without retained snapshots");
-    std::vector<std::uint8_t> hash_packet;
-    ok &= check(!ps2::rollback_make_state_hash_packet(0, hash_packet),
-                "runtime hash packet generation requires a retained snapshot");
+    std::vector<std::uint8_t> hash_packet{0xAA};
+    ok &= check(!ps2::rollback_make_state_hash_packet(0, hash_packet) && hash_packet == std::vector<std::uint8_t>{0xAA},
+                "runtime hash packet generation failure preserves output");
     ps2::rollback::StateHashPacket remote_hash{0x12345678, 0, state_hash};
     const auto encoded_remote_hash = ps2::rollback::encode_state_hash_packet(remote_hash);
-    ok &= check(!ps2::rollback_receive_state_hash_packet(encoded_remote_hash, hashes_match),
-                "runtime hash packet comparison requires a retained snapshot");
+    hashes_match = false;
+    ok &= check(!ps2::rollback_receive_state_hash_packet(encoded_remote_hash, hashes_match) && !hashes_match,
+                "runtime hash packet comparison failure preserves output");
     remote_hash.session++;
     const auto wrong_session_hash = ps2::rollback::encode_state_hash_packet(remote_hash);
-    ok &= check(!ps2::rollback_receive_state_hash_packet(wrong_session_hash, hashes_match),
-                "runtime rejects state hashes from another session");
+    hashes_match = false;
+    ok &= check(!ps2::rollback_receive_state_hash_packet(wrong_session_hash, hashes_match) && !hashes_match,
+                "runtime rejects state hashes from another session without changing output");
     ps2::RollbackSnapshot restore_storage;
     ok &= check(!ps2::rollback_request_restore_for_input(0, &restore_storage, nullptr),
                 "rollback restore rejects missing snapshot history");
