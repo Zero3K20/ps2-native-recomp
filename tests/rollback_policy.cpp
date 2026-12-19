@@ -122,6 +122,9 @@ int main() {
     ps2::rollback_disable_input_history();
     ok &= check(!ps2::rollback_submit_remote_input(0, received), "disabled runtime history rejects remote input");
     ok &= check(!ps2::rollback_receive_remote_packet(encoded_packet), "disabled runtime history rejects remote packets");
+    rollback_frame = UINT64_MAX;
+    ok &= check(!ps2::rollback_take_expired_frame(rollback_frame) && rollback_frame == UINT64_MAX,
+                "disabled runtime history has no expired correction and preserves output");
     ok &= check(!ps2::rollback_snapshot_window(oldest_snapshot, newest_snapshot),
                 "disabling rollback session releases automatic snapshot history");
     return ok ? 0 : 1;
