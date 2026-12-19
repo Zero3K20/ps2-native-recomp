@@ -414,7 +414,10 @@ public:
     };
 
     explicit InputHistory(std::size_t frame_limit) : frame_limit_(frame_limit) {}
-    void set_prediction_seed(const Input &input) { prediction_seed_ = input; }
+    void set_prediction_seed(const Input &input) {
+        prediction_seed_ = input;
+        if (!has_pruned_remote_) pruned_remote_ = input;
+    }
     void set_frame_anchor(std::uint64_t frame) {
         update_newest(frame);
         prune();
@@ -529,6 +532,8 @@ public:
         rollback_frame_.reset();
         newest_frame_ = 0;
         have_newest_ = false;
+        pruned_remote_ = prediction_seed_;
+        has_pruned_remote_ = false;
     }
 
     std::size_t size() const { return frames_.size(); }
@@ -555,7 +560,7 @@ private:
             --prior;
             if (prior->second.has_remote) return prior->second.remote;
         }
-        return prediction_seed_;
+        return pruned_remote_;
     }
 
     void update_newest(std::uint64_t frame) {
@@ -579,12 +584,18 @@ private:
         const std::uint64_t oldest = newest_frame_ >= frame_limit_ - 1 ? newest_frame_ - (frame_limit_ - 1) : 0;
         while (!frames_.empty() && frames_.begin()->first < oldest) {
             if (rollback_frame_ && *rollback_frame_ == frames_.begin()->first) rollback_frame_.reset();
+            if (frames_.begin()->second.has_remote) {
+                pruned_remote_ = frames_.begin()->second.remote;
+                has_pruned_remote_ = true;
+            }
             frames_.erase(frames_.begin());
         }
     }
 
     std::size_t frame_limit_;
     Input prediction_seed_{};
+    Input pruned_remote_{};
+    bool has_pruned_remote_ = false;
     std::map<std::uint64_t, Entry> frames_;
     std::optional<std::uint64_t> rollback_frame_;
     std::uint64_t newest_frame_ = 0;

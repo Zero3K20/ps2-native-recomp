@@ -149,6 +149,29 @@ int main() {
     ok &= check(!inputs.receive_remote(100, {3}), "late input older than the retained window is rejected");
     ok &= check(!inputs.inputs_for_simulation(100, local, remote), "pruned local input cannot be simulated");
 
+    ps2::rollback::InputHistory<Input> pruned_prediction(3);
+    pruned_prediction.set_prediction_seed({4});
+    pruned_prediction.set_local(1, {1});
+    ok &= check(pruned_prediction.receive_remote(1, {7}), "confirmed input is recorded before eviction");
+    pruned_prediction.set_local(2, {1});
+    pruned_prediction.set_local(3, {1});
+    pruned_prediction.set_local(4, {1});
+    ok &= check(pruned_prediction.inputs_for_simulation(4, local, remote) && remote.buttons == 7,
+                "prediction retains the last confirmed input after its frame is pruned");
+    ok &= check(pruned_prediction.receive_remote(3, {9}) &&
+                    pruned_prediction.inputs_for_frame(4, local, remote) && remote.buttons == 9,
+                "newer retained confirmed input overrides the pruned prediction");
+    ok &= check(pruned_prediction.receive_remote(4, {7}) && !pruned_prediction.pending_rollback_frame(),
+                "matching simulated input after pruning does not request rollback");
+    pruned_prediction.set_frame_anchor(7);
+    pruned_prediction.set_local(7, {1});
+    ok &= check(pruned_prediction.inputs_for_frame(7, local, remote) && remote.buttons == 7,
+                "prediction advances when a newer confirmed input is pruned");
+    pruned_prediction.clear();
+    pruned_prediction.set_local(8, {1});
+    ok &= check(pruned_prediction.inputs_for_frame(8, local, remote) && remote.buttons == 4,
+                "clearing history restores the initial prediction seed");
+
     ps2::rollback::InputHistory<Input> retransmitted_inputs(4);
     retransmitted_inputs.set_local(1, {1});
     retransmitted_inputs.inputs_for_simulation(1, local, remote);
