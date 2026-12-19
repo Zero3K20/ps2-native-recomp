@@ -89,6 +89,12 @@ int main() {
     restore_gate.reset();
     ok &= check(restore_gate.should_attempt(20),
                 "new rollback prerequisites allow retrying at the same frame head");
+    restore_gate.mark_attempt(UINT64_MAX);
+    ok &= check(!restore_gate.should_attempt(UINT64_MAX) && restore_gate.should_attempt(20),
+                "restore gate distinguishes the maximum frame from an unset attempt");
+    restore_gate.reset();
+    ok &= check(restore_gate.should_attempt(UINT64_MAX),
+                "reset restore gate permits retry at the maximum frame");
 
     ps2::rollback::SnapshotRing snapshots(512, 3, 8, 3);
     std::vector<std::uint8_t> state(32);

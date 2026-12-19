@@ -2,12 +2,12 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <deque>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <type_traits>
@@ -194,14 +194,22 @@ inline std::uint64_t state_hash(std::span<const std::uint8_t> bytes) {
 class RestoreAttemptGate {
 public:
     bool should_attempt(std::uint64_t head) const {
-        return last_attempt_head_.load(std::memory_order_acquire) != head;
+        std::lock_guard<std::mutex> hold(mutex_);
+        return !last_attempt_head_ || *last_attempt_head_ != head;
     }
 
-    void mark_attempt(std::uint64_t head) { last_attempt_head_.store(head, std::memory_order_release); }
-    void reset() { last_attempt_head_.store(UINT64_MAX, std::memory_order_release); }
+    void mark_attempt(std::uint64_t head) {
+        std::lock_guard<std::mutex> hold(mutex_);
+        last_attempt_head_ = head;
+    }
+    void reset() {
+        std::lock_guard<std::mutex> hold(mutex_);
+        last_attempt_head_.reset();
+    }
 
 private:
-    std::atomic<std::uint64_t> last_attempt_head_{UINT64_MAX};
+    mutable std::mutex mutex_;
+    std::optional<std::uint64_t> last_attempt_head_;
 };
 
 class ReplayRange {
