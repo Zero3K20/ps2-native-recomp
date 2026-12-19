@@ -65,16 +65,16 @@ int main() {
     std::array<ps2::rollback::InputPacket, 2> packet_batch{};
     packet_batch[0].session = 0x12345678;
     packet_batch[0].frame = 0;
-    packet_batch[0].input.buttons = 7;
+    packet_batch[0].input.buttons = 5;
     packet_batch[1] = packet_batch[0];
     packet_batch[1].frame = 1;
     packet_batch[1].input.buttons = 9;
     const auto encoded_batch = ps2::rollback::encode_input_batch(0x12345678, packet_batch);
     ok &= check(ps2::rollback_receive_remote_batch(encoded_batch), "runtime accepts matching-session redundant input batch");
-    ok &= check(ps2::rollback_take_requested_frame(rollback_frame) && rollback_frame == 0,
-                "batched late input schedules earliest corrected frame");
-    ok &= check(ps2::rollback_inputs_for_frame(0, local, remote) && remote.buttons == 7,
-                "batched correction updates frame history");
+    ok &= check(!ps2::rollback_take_requested_frame(rollback_frame),
+                "retransmitted matching input does not schedule another rollback");
+    ok &= check(ps2::rollback_inputs_for_frame(0, local, remote) && remote.buttons == 5,
+                "redundant input batch preserves the existing frame input");
     packet_batch[0].session++;
     const auto wrong_session_batch = ps2::rollback::encode_input_batch(packet_batch[0].session, packet_batch);
     ok &= check(!ps2::rollback_receive_remote_batch(wrong_session_batch), "runtime rejects a batch from another session");
