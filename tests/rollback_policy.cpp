@@ -38,6 +38,16 @@ int main() {
     ok &= check(ps2::rollback_inputs_for_frame(0, local, remote) && local.buttons == 3 && remote.buttons == 0 &&
                     remote.connected,
                 "frame latch records local input and predicts a connected neutral remote pad");
+    std::vector<std::uint8_t> local_batch;
+    ok &= check(ps2::rollback_make_local_input_batch(0, 1, local_batch),
+                "runtime creates redundant local input packet");
+    std::vector<ps2::rollback::InputPacket> decoded_local_batch;
+    ok &= check(ps2::rollback::decode_input_batch(local_batch, decoded_local_batch) && decoded_local_batch.size() == 1 &&
+                    decoded_local_batch[0].session == 0x12345678 && decoded_local_batch[0].frame == 0 &&
+                    decoded_local_batch[0].input.buttons == 3,
+                "local packet carries session, frame and latched input");
+    ok &= check(!ps2::rollback_make_local_input_batch(1, 2, local_batch),
+                "local packet generation rejects missing frame history");
     ps2::RollbackInput received;
     received.buttons = 5;
     ok &= check(ps2::rollback_submit_remote_input(0, received), "runtime accepts frame-tagged remote input");

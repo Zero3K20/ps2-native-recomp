@@ -367,6 +367,21 @@ public:
         return true;
     }
 
+    bool local_inputs_for_batch(std::uint64_t newest_frame, std::size_t count, std::vector<RemoteFrame> &inputs) const {
+        if (!count || count > kMaxInputBatchSize || count > frame_limit_ || newest_frame < count - 1) return false;
+        const std::uint64_t first_frame = newest_frame - (count - 1);
+        std::vector<RemoteFrame> batch;
+        batch.reserve(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            const std::uint64_t frame = first_frame + i;
+            const auto entry = frames_.find(frame);
+            if (entry == frames_.end() || !entry->second.has_local) return false;
+            batch.push_back({frame, entry->second.local});
+        }
+        inputs = std::move(batch);
+        return true;
+    }
+
     std::optional<std::uint64_t> take_rollback_frame() {
         auto frame = rollback_frame_;
         rollback_frame_.reset();

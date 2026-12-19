@@ -180,6 +180,7 @@ bool rollback_submit_remote_input(std::uint64_t frame, const RollbackInput &inpu
 bool rollback_set_network_session(std::uint64_t session_id);
 bool rollback_receive_remote_packet(std::span<const std::uint8_t> packet);
 bool rollback_receive_remote_batch(std::span<const std::uint8_t> packet);
+bool rollback_make_local_input_batch(std::uint64_t newest_frame, std::size_t count, std::vector<std::uint8_t> &packet);
 bool rollback_take_requested_frame(std::uint64_t &frame);
 // Returns the stored local input and received-or-predicted remote input for a frame, for a caller replaying that frame.
 bool rollback_inputs_for_frame(std::uint64_t frame, RollbackInput &local, RollbackInput &remote);

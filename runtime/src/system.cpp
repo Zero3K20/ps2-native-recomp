@@ -1809,6 +1809,31 @@ bool rollback_receive_remote_batch(std::span<const std::uint8_t> bytes) {
     return g_rollback_inputs->receive_remote_batch(inputs);
 }
 
+bool rollback_make_local_input_batch(std::uint64_t newest_frame, std::size_t count, std::vector<std::uint8_t> &bytes) {
+    std::lock_guard<std::mutex> hold(g_rollback_input_lock);
+    if (!g_rollback_inputs || !g_rollback_network_session) return false;
+    std::vector<rollback::InputHistory<PadSample>::RemoteFrame> local_inputs;
+    if (!g_rollback_inputs->local_inputs_for_batch(newest_frame, count, local_inputs)) return false;
+    std::vector<rollback::InputPacket> packets;
+    packets.reserve(local_inputs.size());
+    for (const auto &frame : local_inputs) {
+        const RollbackInput input = from_pad_sample(frame.input);
+        rollback::InputPacket packet;
+        packet.session = g_rollback_network_session;
+        packet.frame = frame.frame;
+        packet.input.buttons = input.buttons;
+        std::memcpy(packet.input.axes.data(), input.axes, sizeof input.axes);
+        packet.input.l2 = input.l2;
+        packet.input.r2 = input.r2;
+        packet.input.connected = input.connected;
+        packets.push_back(packet);
+    }
+    auto encoded = rollback::encode_input_batch(g_rollback_network_session, packets);
+    if (encoded.empty()) return false;
+    bytes = std::move(encoded);
+    return true;
+}
+
 bool rollback_take_requested_frame(std::uint64_t &frame) {
     std::lock_guard<std::mutex> hold(g_rollback_input_lock);
     if (!g_rollback_inputs) return false;
