@@ -220,5 +220,54 @@ int main() {
                     batched_inputs.inputs_for_frame(3, local, remote) && remote.buttons == 8,
                 "batch conflicting with received input is rejected atomically");
 
+    ps2::rollback::InputHistory<Input> peer_a(8), peer_b(8);
+    peer_a.set_prediction_seed({0});
+    peer_b.set_prediction_seed({0});
+    for (std::uint64_t frame = 1; frame <= 2; ++frame) {
+        peer_a.set_local(frame, {static_cast<std::uint8_t>(frame)});
+        peer_b.set_local(frame, {static_cast<std::uint8_t>(frame + 6)});
+        ok &= check(peer_a.inputs_for_simulation(frame, local, remote) && remote.buttons == 0 &&
+                        peer_b.inputs_for_simulation(frame, local, remote) && remote.buttons == 0,
+                    "peers simulate with predicted neutral input while initial packets are delayed");
+    }
+
+    std::array<ps2::rollback::InputPacket, 2> peer_a_batch{}, peer_b_batch{};
+    for (std::size_t i = 0; i < peer_a_batch.size(); ++i) {
+        peer_a_batch[i].session = peer_b_batch[i].session = 0x99887766;
+        peer_a_batch[i].frame = peer_b_batch[i].frame = i + 1;
+        peer_a_batch[i].input.buttons = static_cast<std::uint16_t>(i + 1);
+        peer_b_batch[i].input.buttons = static_cast<std::uint16_t>(i + 7);
+    }
+    const auto peer_a_wire = ps2::rollback::encode_input_batch(0x99887766, peer_a_batch);
+    const auto peer_b_wire = ps2::rollback::encode_input_batch(0x99887766, peer_b_batch);
+    std::vector<ps2::rollback::InputPacket> peer_a_decoded, peer_b_decoded;
+    const bool peer_batches_decoded = ps2::rollback::decode_input_batch(peer_a_wire, peer_a_decoded) &&
+                                      ps2::rollback::decode_input_batch(peer_b_wire, peer_b_decoded);
+    ok &= check(peer_batches_decoded, "peers decode redundant batches after a delayed initial packet");
+    std::array<ps2::rollback::InputHistory<Input>::RemoteFrame, 2> peer_a_remote{}, peer_b_remote{};
+    if (peer_batches_decoded) {
+        for (std::size_t i = 0; i < peer_a_remote.size(); ++i) {
+            peer_a_remote[i] = {peer_b_decoded[i].frame, {static_cast<std::uint8_t>(peer_b_decoded[i].input.buttons)}};
+            peer_b_remote[i] = {peer_a_decoded[i].frame, {static_cast<std::uint8_t>(peer_a_decoded[i].input.buttons)}};
+        }
+    }
+    ok &= check(peer_batches_decoded && peer_a.receive_remote_batch(peer_a_remote) &&
+                    peer_b.receive_remote_batch(peer_b_remote) && peer_a.take_rollback_frame() == 1 &&
+                    peer_b.take_rollback_frame() == 1,
+                "late redundant batches request rollback from the earliest corrected frame");
+    peer_a.rewind_from(1);
+    peer_b.rewind_from(1);
+    bool peers_resimulated = true;
+    for (std::uint64_t frame = 1; frame <= 2; ++frame) {
+        peers_resimulated &= peer_a.inputs_for_simulation(frame, local, remote) &&
+                             local.buttons == frame && remote.buttons == frame + 6;
+        peers_resimulated &= peer_b.inputs_for_simulation(frame, local, remote) &&
+                             local.buttons == frame + 6 && remote.buttons == frame;
+    }
+    ok &= check(peers_resimulated, "both peers replay matching local and corrected remote inputs");
+    ok &= check(peer_a.receive_remote_batch(peer_a_remote) && peer_b.receive_remote_batch(peer_b_remote) &&
+                    !peer_a.take_rollback_frame() && !peer_b.take_rollback_frame(),
+                "duplicate peer batches are idempotent after replay");
+
     return ok ? 0 : 1;
 }
