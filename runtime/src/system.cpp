@@ -238,6 +238,7 @@ PadSample g_pad_in[kPads];
 unsigned g_pad_dirty = 0;  // ports whose state the host changed since the last frame
 std::mutex g_rollback_input_lock;
 std::unique_ptr<rollback::InputHistory<PadSample>> g_rollback_inputs;
+std::uint64_t g_rollback_network_session = 0;
 
 void pad_init() {
     static const bool once = [] {
@@ -1737,6 +1738,7 @@ bool rollback_enable_input_history(std::size_t frame_limit) {
     {
         std::lock_guard<std::mutex> hold(g_rollback_input_lock);
         g_rollback_inputs = std::move(history);
+        g_rollback_network_session = 0;
     }
     set_rollback_session_active(true);
     return true;
@@ -1746,6 +1748,7 @@ void rollback_disable_input_history() {
     {
         std::lock_guard<std::mutex> hold(g_rollback_input_lock);
         g_rollback_inputs.reset();
+        g_rollback_network_session = 0;
     }
     {
         std::lock_guard<std::mutex> hold(g_pad_lock);
@@ -1758,6 +1761,28 @@ void rollback_disable_input_history() {
 bool rollback_submit_remote_input(std::uint64_t frame, const RollbackInput &input) {
     std::lock_guard<std::mutex> hold(g_rollback_input_lock);
     return g_rollback_inputs && g_rollback_inputs->receive_remote(frame, to_pad_sample(input));
+}
+
+bool rollback_set_network_session(std::uint64_t session_id) {
+    if (!session_id) return false;
+    std::lock_guard<std::mutex> hold(g_rollback_input_lock);
+    if (!g_rollback_inputs) return false;
+    g_rollback_network_session = session_id;
+    return true;
+}
+
+bool rollback_receive_remote_packet(std::span<const std::uint8_t> bytes) {
+    rollback::InputPacket packet;
+    if (!rollback::decode_input_packet(bytes, packet)) return false;
+    std::lock_guard<std::mutex> hold(g_rollback_input_lock);
+    if (!g_rollback_inputs || !g_rollback_network_session || packet.session != g_rollback_network_session) return false;
+    RollbackInput input;
+    input.buttons = packet.input.buttons;
+    std::memcpy(input.axes, packet.input.axes.data(), sizeof input.axes);
+    input.l2 = packet.input.l2;
+    input.r2 = packet.input.r2;
+    input.connected = packet.input.connected;
+    return g_rollback_inputs->receive_remote(packet.frame, to_pad_sample(input));
 }
 
 bool rollback_take_requested_frame(std::uint64_t &frame) {

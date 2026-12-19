@@ -30,6 +30,7 @@ int main() {
     ok &= check(!ps2::request_rollback_snapshot(false, nullptr, nullptr), "snapshot requests reject missing state storage");
 
     ok &= check(ps2::rollback_enable_input_history(4), "runtime accepts a bounded input-history window");
+    ok &= check(ps2::rollback_set_network_session(0x12345678), "runtime configures a network session identifier");
     ps2::set_pad_buttons(3);
     ps2::latch_pads_now();
     ps2::RollbackInput local, remote;
@@ -44,7 +45,20 @@ int main() {
                 "runtime exposes the frame that needs rollback");
     ok &= check(ps2::rollback_inputs_for_frame(0, local, remote) && remote.buttons == 5,
                 "runtime frame history returns the corrected remote input");
+    ps2::rollback::InputPacket packet;
+    packet.session = 0x12345678;
+    packet.frame = 0;
+    packet.input.buttons = 5;
+    const auto encoded_packet = ps2::rollback::encode_input_packet(packet);
+    ok &= check(ps2::rollback_receive_remote_packet(encoded_packet), "runtime accepts matching-session remote packet");
+    packet.session++;
+    const auto wrong_session = ps2::rollback::encode_input_packet(packet);
+    ok &= check(!ps2::rollback_receive_remote_packet(wrong_session), "runtime rejects packets from another session");
+    auto malformed_packet = encoded_packet;
+    malformed_packet[4] = 0;
+    ok &= check(!ps2::rollback_receive_remote_packet(malformed_packet), "runtime rejects malformed remote packet");
     ps2::rollback_disable_input_history();
     ok &= check(!ps2::rollback_submit_remote_input(0, received), "disabled runtime history rejects remote input");
+    ok &= check(!ps2::rollback_receive_remote_packet(encoded_packet), "disabled runtime history rejects remote packets");
     return ok ? 0 : 1;
 }

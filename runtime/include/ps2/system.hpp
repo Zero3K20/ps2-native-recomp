@@ -177,6 +177,8 @@ struct RollbackInput {
 bool rollback_enable_input_history(std::size_t frame_limit);
 void rollback_disable_input_history();
 bool rollback_submit_remote_input(std::uint64_t frame, const RollbackInput &input);
+bool rollback_set_network_session(std::uint64_t session_id);
+bool rollback_receive_remote_packet(std::span<const std::uint8_t> packet);
 bool rollback_take_requested_frame(std::uint64_t &frame);
 // Returns the stored local input and received-or-predicted remote input for a frame, for a caller replaying that frame.
 bool rollback_inputs_for_frame(std::uint64_t frame, RollbackInput &local, RollbackInput &remote);
