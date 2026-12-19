@@ -176,6 +176,20 @@ int main() {
     ok &= check(pruned_prediction.inputs_for_frame(8, local, remote) && remote.buttons == 4,
                 "clearing history restores the initial prediction seed");
 
+    ps2::rollback::InputHistory<Input> expiring_correction(2);
+    expiring_correction.set_local(1, {1});
+    ok &= check(expiring_correction.inputs_for_simulation(1, local, remote) &&
+                    expiring_correction.receive_remote(1, {7}) &&
+                    expiring_correction.pending_rollback_frame() == 1,
+                "late input creates a pending rollback correction");
+    expiring_correction.set_frame_anchor(3);
+    expiring_correction.set_local(3, {3});
+    ok &= check(!expiring_correction.pending_rollback_frame() &&
+                    expiring_correction.take_expired_rollback_frame() == 1,
+                "correction is reported when its input frame expires from history");
+    ok &= check(!expiring_correction.take_expired_rollback_frame(),
+                "expired correction notification is consumed once");
+
     ps2::rollback::InputHistory<Input> retransmitted_inputs(4);
     retransmitted_inputs.set_local(1, {1});
     retransmitted_inputs.inputs_for_simulation(1, local, remote);

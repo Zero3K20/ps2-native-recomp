@@ -194,6 +194,8 @@ bool rollback_receive_remote_packet(std::span<const std::uint8_t> packet);
 bool rollback_receive_remote_batch(std::span<const std::uint8_t> packet);
 bool rollback_make_local_input_batch(std::uint64_t newest_frame, std::size_t count, std::vector<std::uint8_t> &packet);
 bool rollback_take_requested_frame(std::uint64_t &frame);
+// Returns a correction that could not be rolled back before its input history expired.
+bool rollback_take_expired_frame(std::uint64_t &frame);
 // Returns the stored local input and received-or-predicted remote input for a frame, for a caller replaying that frame.
 bool rollback_inputs_for_frame(std::uint64_t frame, RollbackInput &local, RollbackInput &remote);
 // Side-effect policy for deterministic resimulation: suppress host audio, presentation, and memory-card disk commits.

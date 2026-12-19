@@ -2076,6 +2076,15 @@ bool rollback_take_requested_frame(std::uint64_t &frame) {
     return true;
 }
 
+bool rollback_take_expired_frame(std::uint64_t &frame) {
+    std::lock_guard<std::mutex> hold(g_rollback_input_lock);
+    if (!g_rollback_inputs) return false;
+    const auto expired = g_rollback_inputs->take_expired_rollback_frame();
+    if (!expired) return false;
+    frame = *expired;
+    return true;
+}
+
 bool rollback_inputs_for_frame(std::uint64_t frame, RollbackInput &local, RollbackInput &remote) {
     std::lock_guard<std::mutex> hold(g_rollback_input_lock);
     if (!g_rollback_inputs) return false;

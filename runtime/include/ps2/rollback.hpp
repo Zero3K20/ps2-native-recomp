@@ -518,6 +518,12 @@ public:
 
     std::optional<std::uint64_t> pending_rollback_frame() const { return rollback_frame_; }
 
+    std::optional<std::uint64_t> take_expired_rollback_frame() {
+        auto frame = expired_rollback_frame_;
+        expired_rollback_frame_.reset();
+        return frame;
+    }
+
     void acknowledge_rollback_frame(std::uint64_t frame) {
         if (rollback_frame_ && *rollback_frame_ == frame) rollback_frame_.reset();
     }
@@ -532,6 +538,7 @@ public:
     void clear() {
         frames_.clear();
         rollback_frame_.reset();
+        expired_rollback_frame_.reset();
         newest_frame_ = 0;
         have_newest_ = false;
         pruned_remote_ = prediction_seed_;
@@ -585,7 +592,13 @@ private:
         }
         const std::uint64_t oldest = newest_frame_ >= frame_limit_ - 1 ? newest_frame_ - (frame_limit_ - 1) : 0;
         while (!frames_.empty() && frames_.begin()->first < oldest) {
-            if (rollback_frame_ && *rollback_frame_ == frames_.begin()->first) rollback_frame_.reset();
+            if (rollback_frame_ && *rollback_frame_ == frames_.begin()->first) {
+                if (expired_rollback_frame_)
+                    *expired_rollback_frame_ = std::min(*expired_rollback_frame_, *rollback_frame_);
+                else
+                    expired_rollback_frame_ = rollback_frame_;
+                rollback_frame_.reset();
+            }
             if (frames_.begin()->second.has_remote) {
                 pruned_remote_ = frames_.begin()->second.remote;
                 has_pruned_remote_ = true;
@@ -600,6 +613,7 @@ private:
     bool has_pruned_remote_ = false;
     std::map<std::uint64_t, Entry> frames_;
     std::optional<std::uint64_t> rollback_frame_;
+    std::optional<std::uint64_t> expired_rollback_frame_;
     std::uint64_t newest_frame_ = 0;
     bool have_newest_ = false;
 };
