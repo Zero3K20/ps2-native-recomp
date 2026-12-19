@@ -77,6 +77,67 @@ inline bool decode_input_packet(std::span<const std::uint8_t> bytes, InputPacket
     return true;
 }
 
+inline constexpr std::size_t kMaxInputBatchSize = 8;
+inline constexpr std::size_t kInputBatchHeaderSize = 16;
+inline constexpr std::size_t kInputBatchEntrySize = 18;
+
+// Bundles recent frame inputs so a lost datagram can be recovered from a later
+// packet. Entries must be strictly increasing and belong to the same session.
+inline std::vector<std::uint8_t> encode_input_batch(std::uint64_t session, std::span<const InputPacket> packets) {
+    if (!session || packets.empty() || packets.size() > kMaxInputBatchSize) return {};
+    for (std::size_t i = 0; i < packets.size(); ++i)
+        if (packets[i].session != session || (i && packets[i - 1].frame >= packets[i].frame)) return {};
+
+    std::vector<std::uint8_t> bytes(kInputBatchHeaderSize + packets.size() * kInputBatchEntrySize);
+    bytes[0] = 'P';
+    bytes[1] = '2';
+    bytes[2] = 'I';
+    bytes[3] = 'B';
+    bytes[4] = 1;
+    bytes[5] = static_cast<std::uint8_t>(packets.size());
+    for (unsigned i = 0; i < 8; ++i) bytes[8 + i] = static_cast<std::uint8_t>(session >> (i * 8));
+    for (std::size_t i = 0; i < packets.size(); ++i) {
+        const auto encoded = encode_input_packet(packets[i]);
+        const std::size_t offset = kInputBatchHeaderSize + i * kInputBatchEntrySize;
+        std::copy(encoded.begin() + 16, encoded.end(), bytes.begin() + offset);
+        bytes[offset + 16] = encoded[5];
+    }
+    return bytes;
+}
+
+inline bool decode_input_batch(std::span<const std::uint8_t> bytes, std::vector<InputPacket> &packets) {
+    if (bytes.size() < kInputBatchHeaderSize || bytes[0] != 'P' || bytes[1] != '2' || bytes[2] != 'I' ||
+        bytes[3] != 'B' || bytes[4] != 1 || !bytes[5] || bytes[5] > kMaxInputBatchSize || bytes[6] || bytes[7])
+        return false;
+    const std::size_t count = bytes[5];
+    if (bytes.size() != kInputBatchHeaderSize + count * kInputBatchEntrySize) return false;
+    std::uint64_t session = 0;
+    for (unsigned i = 0; i < 8; ++i) session |= static_cast<std::uint64_t>(bytes[8 + i]) << (i * 8);
+    if (!session) return false;
+
+    std::vector<InputPacket> decoded;
+    decoded.reserve(count);
+    std::uint64_t previous_frame = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        const std::size_t offset = kInputBatchHeaderSize + i * kInputBatchEntrySize;
+        const auto *entry = bytes.data() + offset;
+        InputPacket packet;
+        packet.session = session;
+        for (unsigned byte = 0; byte < 8; ++byte)
+            packet.frame |= static_cast<std::uint64_t>(entry[byte]) << (byte * 8);
+        packet.input.buttons = static_cast<std::uint16_t>(entry[8] | (static_cast<std::uint16_t>(entry[9]) << 8));
+        for (std::size_t axis = 0; axis < packet.input.axes.size(); ++axis) packet.input.axes[axis] = entry[10 + axis];
+        packet.input.l2 = entry[14];
+        packet.input.r2 = entry[15];
+        if ((entry[16] & 0xFE) || entry[17] || (i && previous_frame >= packet.frame)) return false;
+        packet.input.connected = (entry[16] & 1) != 0;
+        previous_frame = packet.frame;
+        decoded.push_back(packet);
+    }
+    packets = std::move(decoded);
+    return true;
+}
+
 // Stores bounded snapshots as periodic full states and page deltas. Capture
 // and restore should run on the emulation thread at the runtime's safe point.
 class SnapshotRing {
@@ -234,6 +295,11 @@ class InputHistory {
     static_assert(std::is_default_constructible_v<Input> && std::is_copy_assignable_v<Input>);
 
 public:
+    struct RemoteFrame {
+        std::uint64_t frame;
+        Input input;
+    };
+
     explicit InputHistory(std::size_t frame_limit) : frame_limit_(frame_limit) {}
     void set_prediction_seed(const Input &input) { prediction_seed_ = input; }
 
@@ -248,12 +314,22 @@ public:
 
     bool receive_remote(std::uint64_t frame, const Input &input) {
         if (!frame_in_window(frame)) return false;
-        Entry &entry = frames_[frame];
-        if (entry.simulated && entry.predicted_remote != input)
-            rollback_frame_ = rollback_frame_ ? std::min(*rollback_frame_, frame) : frame;
-        entry.remote = input;
-        entry.has_remote = true;
+        apply_remote(frame, input);
         update_newest(frame);
+        prune();
+        return true;
+    }
+
+    bool receive_remote_batch(std::span<const RemoteFrame> inputs) {
+        if (inputs.empty() || inputs.size() > frame_limit_) return false;
+        for (std::size_t i = 0; i < inputs.size(); ++i) {
+            if (!frame_in_window(inputs[i].frame) || (i && inputs[i - 1].frame >= inputs[i].frame)) return false;
+        }
+        if (inputs.back().frame - inputs.front().frame >= frame_limit_) return false;
+        for (const RemoteFrame &input : inputs) {
+            apply_remote(input.frame, input.input);
+            update_newest(input.frame);
+        }
         prune();
         return true;
     }
@@ -311,6 +387,14 @@ private:
         Input local{}, remote{}, predicted_remote{};
         bool has_local = false, has_remote = false, simulated = false;
     };
+
+    void apply_remote(std::uint64_t frame, const Input &input) {
+        Entry &entry = frames_[frame];
+        if (entry.simulated && entry.predicted_remote != input)
+            rollback_frame_ = rollback_frame_ ? std::min(*rollback_frame_, frame) : frame;
+        entry.remote = input;
+        entry.has_remote = true;
+    }
 
     Input predicted_remote(std::uint64_t frame) const {
         auto prior = frames_.lower_bound(frame);

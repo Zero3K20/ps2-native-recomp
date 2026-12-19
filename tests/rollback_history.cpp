@@ -39,6 +39,25 @@ int main() {
     ok &= check(!ps2::rollback::decode_input_packet(std::span(encoded_packet).first(encoded_packet.size() - 1), decoded_packet),
                 "truncated input packet is rejected");
 
+    std::array<ps2::rollback::InputPacket, 3> input_batch{packet, packet, packet};
+    input_batch[0].frame = 20;
+    input_batch[1].frame = 21;
+    input_batch[2].frame = 22;
+    input_batch[1].input.buttons = 0x1234;
+    const auto encoded_batch = ps2::rollback::encode_input_batch(packet.session, input_batch);
+    std::vector<ps2::rollback::InputPacket> decoded_batch;
+    ok &= check(ps2::rollback::decode_input_batch(encoded_batch, decoded_batch) &&
+                    decoded_batch == std::vector<ps2::rollback::InputPacket>(input_batch.begin(), input_batch.end()),
+                "redundant input batch round-trips");
+    auto malformed_batch = encoded_batch;
+    malformed_batch.back() = 0x80;
+    ok &= check(!ps2::rollback::decode_input_batch(malformed_batch, decoded_batch) &&
+                    decoded_batch == std::vector<ps2::rollback::InputPacket>(input_batch.begin(), input_batch.end()),
+                "invalid batch entry is rejected without changing output");
+    input_batch[2].frame = input_batch[1].frame;
+    ok &= check(ps2::rollback::encode_input_batch(packet.session, input_batch).empty(),
+                "unordered input batch cannot be encoded");
+
     ps2::rollback::SnapshotRing snapshots(512, 3, 8, 3);
     std::vector<std::uint8_t> state(32);
     for (std::size_t i = 0; i < state.size(); ++i) state[i] = static_cast<std::uint8_t>(i);
@@ -83,6 +102,16 @@ int main() {
     ok &= check(inputs.oldest_frame() == 101 && inputs.size() == 2, "input history prunes entries outside its frame window");
     ok &= check(!inputs.receive_remote(100, {3}), "late input older than the retained window is rejected");
     ok &= check(!inputs.inputs_for_simulation(100, local, remote), "pruned local input cannot be simulated");
+
+    ps2::rollback::InputHistory<Input> batched_inputs(4);
+    batched_inputs.set_local(1, {1});
+    ok &= check(batched_inputs.inputs_for_simulation(1, local, remote), "batch test frame predicts remote input");
+    const std::array<ps2::rollback::InputHistory<Input>::RemoteFrame, 2> remote_batch{{{1, {7}}, {2, {8}}}};
+    ok &= check(batched_inputs.receive_remote_batch(remote_batch) && batched_inputs.take_rollback_frame() == 1,
+                "remote input batch applies and reports earliest correction");
+    const std::array<ps2::rollback::InputHistory<Input>::RemoteFrame, 2> invalid_remote_batch{{{3, {9}}, {2, {8}}}};
+    ok &= check(!batched_inputs.receive_remote_batch(invalid_remote_batch) && batched_inputs.size() == 2,
+                "invalid input batch is rejected atomically");
 
     return ok ? 0 : 1;
 }
