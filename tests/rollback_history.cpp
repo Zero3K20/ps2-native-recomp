@@ -273,5 +273,22 @@ int main() {
                     !peer_a.take_rollback_frame() && !peer_b.take_rollback_frame(),
                 "duplicate peer batches are idempotent after replay");
 
+    ps2::rollback::SnapshotRing peer_a_states(256, 4, 8, 2), peer_b_states(256, 4, 8, 2);
+    std::vector<std::uint8_t> peer_a_state{1, 2, 3, 4}, peer_b_state = peer_a_state;
+    ok &= check(peer_a_states.capture(1, peer_a_state) && peer_b_states.capture(1, peer_b_state),
+                "peers retain their first post-replay state");
+    std::uint64_t peer_a_hash = 0, peer_b_hash = 0;
+    ok &= check(peer_a_states.hash(1, peer_a_hash) && peer_b_states.hash(1, peer_b_hash) &&
+                    peer_a_hash == peer_b_hash,
+                "matching peer states produce matching frame hashes");
+    peer_a_state[2] ^= 0x80;
+    ok &= check(peer_a_states.capture(2, peer_a_state) && peer_b_states.capture(2, peer_b_state) &&
+                    peer_a_states.hash(2, peer_a_hash) && peer_b_states.hash(2, peer_b_hash) &&
+                    peer_a_hash != peer_b_hash,
+                "peer state divergence is detectable at its frame");
+    ok &= check(peer_a_states.hash(1, peer_a_hash) && peer_b_states.hash(1, peer_b_hash) &&
+                    peer_a_hash == peer_b_hash,
+                "later divergence does not alter earlier frame hashes");
+
     return ok ? 0 : 1;
 }
