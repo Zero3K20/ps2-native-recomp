@@ -103,6 +103,16 @@ int main() {
     ok &= check(!inputs.receive_remote(100, {3}), "late input older than the retained window is rejected");
     ok &= check(!inputs.inputs_for_simulation(100, local, remote), "pruned local input cannot be simulated");
 
+    ps2::rollback::InputHistory<Input> bounded_inputs(4);
+    bounded_inputs.set_frame_anchor(100);
+    bounded_inputs.set_local(100000, {1});
+    ok &= check(!bounded_inputs.receive_remote(100000, {1}) && bounded_inputs.newest_frame() == 100 &&
+                    bounded_inputs.size() == 0,
+                "far-future input cannot advance or poison the frame window");
+    const std::array<ps2::rollback::InputHistory<Input>::RemoteFrame, 2> far_future_batch{{{101, {1}}, {100000, {2}}}};
+    ok &= check(!bounded_inputs.receive_remote_batch(far_future_batch) && bounded_inputs.size() == 0,
+                "far-future batch is rejected atomically");
+
     ps2::rollback::InputHistory<Input> batched_inputs(4);
     batched_inputs.set_local(1, {1});
     ok &= check(batched_inputs.inputs_for_simulation(1, local, remote), "batch test frame predicts remote input");

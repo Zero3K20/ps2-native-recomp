@@ -125,6 +125,7 @@ std::atomic<bool> g_rollback_replay{false};
 std::atomic<bool> g_rollback_session{false};
 std::string g_halt_reason;
 std::uint64_t g_frames = 0;
+std::atomic<std::uint64_t> g_rollback_frame{0};
 std::uint64_t g_iop_synced = 0;
 bool g_state_request = false;
 bool g_file_state_request = false;  // the request is for --save-state, not (only) for a key
@@ -410,6 +411,7 @@ void path1_vblank_hand_on();
 
 void vblank() {
     ++g_frames;
+    g_rollback_frame.store(g_frames, std::memory_order_release);
     if (g_state_operation.load(std::memory_order_acquire) == 3 &&
         g_rollback_target_frame.load(std::memory_order_relaxed) == 0)
         g_rollback_target_frame.store(g_frames, std::memory_order_release);
@@ -731,6 +733,7 @@ void machine_state(state::Stream &s) {
     s.pod(g_base);
     s.pod(g_given);
     s.pod(g_frames);
+    if (s.loading()) g_rollback_frame.store(g_frames, std::memory_order_release);
     s.pod(g_iop_synced);
     const bool forced_rate = g_options.rate_forced, forced_pal = g_options.pal;
     s.pod(g_options.pal);
@@ -1735,6 +1738,7 @@ bool rollback_enable_input_history(std::size_t frame_limit) {
     PadSample neutral;
     neutral.connected = true;
     history->set_prediction_seed(neutral);
+    history->set_frame_anchor(g_rollback_frame.load(std::memory_order_acquire));
     {
         std::lock_guard<std::mutex> hold(g_rollback_input_lock);
         g_rollback_inputs = std::move(history);

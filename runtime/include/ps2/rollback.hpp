@@ -302,6 +302,10 @@ public:
 
     explicit InputHistory(std::size_t frame_limit) : frame_limit_(frame_limit) {}
     void set_prediction_seed(const Input &input) { prediction_seed_ = input; }
+    void set_frame_anchor(std::uint64_t frame) {
+        update_newest(frame);
+        prune();
+    }
 
     void set_local(std::uint64_t frame, const Input &input) {
         if (!frame_in_window(frame)) return;
@@ -412,7 +416,8 @@ private:
 
     bool frame_in_window(std::uint64_t frame) const {
         if (!frame_limit_) return false;
-        if (!have_newest_ || frame > newest_frame_) return true;
+        if (!have_newest_) return true;
+        if (frame > newest_frame_) return frame - newest_frame_ < frame_limit_;
         const std::uint64_t oldest = newest_frame_ >= frame_limit_ - 1 ? newest_frame_ - (frame_limit_ - 1) : 0;
         return frame >= oldest;
     }

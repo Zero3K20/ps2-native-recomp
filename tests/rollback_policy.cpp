@@ -52,6 +52,10 @@ int main() {
     packet.input.buttons = 5;
     const auto encoded_packet = ps2::rollback::encode_input_packet(packet);
     ok &= check(ps2::rollback_receive_remote_packet(encoded_packet), "runtime accepts matching-session remote packet");
+    packet.frame = UINT64_MAX;
+    const auto future_packet = ps2::rollback::encode_input_packet(packet);
+    ok &= check(!ps2::rollback_receive_remote_packet(future_packet), "runtime rejects packets beyond its frame window");
+    packet.frame = 0;
     packet.session++;
     const auto wrong_session = ps2::rollback::encode_input_packet(packet);
     ok &= check(!ps2::rollback_receive_remote_packet(wrong_session), "runtime rejects packets from another session");
