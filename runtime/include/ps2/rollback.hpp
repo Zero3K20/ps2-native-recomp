@@ -77,6 +77,49 @@ inline bool decode_input_packet(std::span<const std::uint8_t> bytes, InputPacket
     return true;
 }
 
+struct StateHashPacket {
+    std::uint64_t session = 0;
+    std::uint64_t frame = 0;
+    std::uint64_t hash = 0;
+    bool operator==(const StateHashPacket &) const = default;
+};
+
+inline constexpr std::size_t kStateHashPacketSize = 32;
+
+inline std::array<std::uint8_t, kStateHashPacketSize> encode_state_hash_packet(const StateHashPacket &packet) {
+    std::array<std::uint8_t, kStateHashPacketSize> bytes{};
+    bytes[0] = 'P';
+    bytes[1] = '2';
+    bytes[2] = 'H';
+    bytes[3] = 'S';
+    bytes[4] = 1;
+    const auto put_u64 = [&bytes](std::size_t offset, std::uint64_t value) {
+        for (unsigned i = 0; i < 8; ++i) bytes[offset + i] = static_cast<std::uint8_t>(value >> (i * 8));
+    };
+    put_u64(8, packet.session);
+    put_u64(16, packet.frame);
+    put_u64(24, packet.hash);
+    return bytes;
+}
+
+inline bool decode_state_hash_packet(std::span<const std::uint8_t> bytes, StateHashPacket &packet) {
+    if (bytes.size() != kStateHashPacketSize || bytes[0] != 'P' || bytes[1] != '2' || bytes[2] != 'H' ||
+        bytes[3] != 'S' || bytes[4] != 1 || bytes[5] || bytes[6] || bytes[7])
+        return false;
+    StateHashPacket decoded;
+    const auto get_u64 = [&bytes](std::size_t offset) {
+        std::uint64_t value = 0;
+        for (unsigned i = 0; i < 8; ++i) value |= static_cast<std::uint64_t>(bytes[offset + i]) << (i * 8);
+        return value;
+    };
+    decoded.session = get_u64(8);
+    decoded.frame = get_u64(16);
+    decoded.hash = get_u64(24);
+    if (!decoded.session) return false;
+    packet = decoded;
+    return true;
+}
+
 inline constexpr std::size_t kMaxInputBatchSize = 8;
 inline constexpr std::size_t kInputBatchHeaderSize = 16;
 inline constexpr std::size_t kInputBatchEntrySize = 18;

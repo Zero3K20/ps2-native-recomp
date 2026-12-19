@@ -184,6 +184,8 @@ bool rollback_snapshot_window(std::uint64_t &oldest_frame, std::uint64_t &newest
 // FNV-1a state digest for desync diagnostics; it is not an authentication mechanism.
 bool rollback_snapshot_hash(std::uint64_t frame, std::uint64_t &hash);
 bool rollback_compare_snapshot_hash(std::uint64_t frame, std::uint64_t remote_hash, bool &matches);
+bool rollback_make_state_hash_packet(std::uint64_t frame, std::vector<std::uint8_t> &packet);
+bool rollback_receive_state_hash_packet(std::span<const std::uint8_t> packet, bool &matches);
 // Restores the newest retained snapshot strictly before a nonzero corrected input frame, then replays through the previous head.
 bool rollback_request_restore_for_input(std::uint64_t input_frame, RollbackSnapshot *storage, void (*complete)(bool));
 bool rollback_submit_remote_input(std::uint64_t frame, const RollbackInput &input);

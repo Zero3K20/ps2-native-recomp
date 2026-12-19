@@ -39,6 +39,22 @@ int main() {
     ok &= check(!ps2::rollback::decode_input_packet(std::span(encoded_packet).first(encoded_packet.size() - 1), decoded_packet),
                 "truncated input packet is rejected");
 
+    ps2::rollback::StateHashPacket hash_packet{packet.session, packet.frame, 0xA1B2C3D4E5F60718};
+    const auto encoded_hash_packet = ps2::rollback::encode_state_hash_packet(hash_packet);
+    ps2::rollback::StateHashPacket decoded_hash_packet;
+    ok &= check(ps2::rollback::decode_state_hash_packet(encoded_hash_packet, decoded_hash_packet) &&
+                    decoded_hash_packet == hash_packet,
+                "state-hash packet round-trips");
+    auto malformed_hash_packet = encoded_hash_packet;
+    malformed_hash_packet[6] = 1;
+    ok &= check(!ps2::rollback::decode_state_hash_packet(malformed_hash_packet, decoded_hash_packet) &&
+                    decoded_hash_packet == hash_packet,
+                "state-hash packet rejects reserved flags without changing output");
+    hash_packet.session = 0;
+    malformed_hash_packet = ps2::rollback::encode_state_hash_packet(hash_packet);
+    ok &= check(!ps2::rollback::decode_state_hash_packet(malformed_hash_packet, decoded_hash_packet),
+                "state-hash packet rejects an empty session");
+
     std::array<ps2::rollback::InputPacket, 3> input_batch{packet, packet, packet};
     input_batch[0].frame = 20;
     input_batch[1].frame = 21;
