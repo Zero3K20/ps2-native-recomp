@@ -1,0 +1,67 @@
+#include "ps2/rollback.hpp"
+
+#include <array>
+#include <cstdint>
+#include <cstdio>
+#include <vector>
+
+namespace {
+
+bool check(bool ok, const char *what) {
+    std::printf("%s %s\n", ok ? "PASS" : "FAIL", what);
+    return ok;
+}
+
+}
+
+int main() {
+    bool ok = true;
+
+    ps2::rollback::SnapshotRing snapshots(512, 3, 8, 3);
+    std::vector<std::uint8_t> state(32);
+    for (std::size_t i = 0; i < state.size(); ++i) state[i] = static_cast<std::uint8_t>(i);
+    ok &= check(snapshots.capture(10, state), "capture initial full snapshot");
+    state[2] ^= 0x55;
+    const auto frame11 = state;
+    ok &= check(snapshots.capture(11, state), "capture first page delta");
+    state[19] ^= 0xAA;
+    const auto frame12 = state;
+    ok &= check(snapshots.capture(12, state), "capture second page delta");
+    state[30] ^= 0x3C;
+    const auto frame13 = state;
+    ok &= check(snapshots.capture(13, state), "capture and evict oldest snapshot");
+    ok &= check(snapshots.size() == 3 && snapshots.oldest_frame() == 11, "frame limit keeps most recent snapshots");
+    std::vector<std::uint8_t> restored;
+    ok &= check(snapshots.restore(11, restored) && restored == frame11, "restore promoted oldest retained snapshot");
+    ok &= check(snapshots.restore(12, restored) && restored == frame12, "restore intermediate delta");
+    ok &= check(snapshots.restore(13, restored) && restored == frame13, "restore newest delta");
+    ok &= check(!snapshots.restore(10, restored), "evicted snapshot is unavailable");
+    ok &= check(snapshots.bytes_used() <= 512, "snapshot payload respects byte limit");
+    ps2::rollback::SnapshotRing too_small(8, 2, 4, 2);
+    ok &= check(!too_small.capture(1, state) && too_small.size() == 0, "oversized initial snapshot is rejected");
+
+    struct Input { std::uint8_t buttons = 0; bool operator==(const Input &) const = default; };
+    ps2::rollback::InputHistory<Input> inputs(4);
+    inputs.set_local(100, {1});
+    inputs.set_local(101, {2});
+    Input local, remote;
+    ok &= check(inputs.inputs_for_simulation(100, local, remote) && local.buttons == 1 && remote.buttons == 0,
+                "first frame predicts neutral remote input");
+    inputs.receive_remote(100, {7});
+    ok &= check(inputs.take_rollback_frame() == 100, "late differing input requests rollback at its frame");
+    inputs.rewind_from(100);
+    ok &= check(inputs.inputs_for_simulation(100, local, remote) && remote.buttons == 7,
+                "re-simulation uses received remote input");
+    ok &= check(inputs.inputs_for_simulation(101, local, remote) && remote.buttons == 7,
+                "missing later input predicts the last known remote input");
+    inputs.receive_remote(101, {7});
+    ok &= check(!inputs.take_rollback_frame(), "matching predicted input needs no rollback");
+    inputs.receive_remote(101, {9});
+    ok &= check(inputs.take_rollback_frame() == 101, "correction identifies the earliest changed frame");
+    inputs.set_local(104, {4});
+    ok &= check(inputs.oldest_frame() == 101 && inputs.size() == 2, "input history prunes entries outside its frame window");
+    ok &= check(!inputs.receive_remote(100, {3}), "late input older than the retained window is rejected");
+    ok &= check(!inputs.inputs_for_simulation(100, local, remote), "pruned local input cannot be simulated");
+
+    return ok ? 0 : 1;
+}

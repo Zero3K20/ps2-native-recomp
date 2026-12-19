@@ -184,6 +184,11 @@ endif()
 target_include_directories(ps2runtime ${PS2_API} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/include")
 
 if(NOT EMSCRIPTEN)
+    # Bounded rollback snapshots and frame-indexed input prediction, no game or network needed.
+    add_executable(ps2rollbackhistorytest EXCLUDE_FROM_ALL tests/rollback_history.cpp)
+    target_include_directories(ps2rollbackhistorytest PRIVATE runtime/include)
+endif()
+if(NOT EMSCRIPTEN)
     # Rollback side-effect policy toggles, no game or network needed.
     add_executable(ps2rollbackpolicytest EXCLUDE_FROM_ALL tests/rollback_policy.cpp)
     target_link_libraries(ps2rollbackpolicytest PRIVATE ps2runtime)
