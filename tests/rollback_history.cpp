@@ -47,17 +47,16 @@ int main() {
     Input local, remote;
     ok &= check(inputs.inputs_for_simulation(100, local, remote) && local.buttons == 1 && remote.buttons == 0,
                 "first frame predicts neutral remote input");
-    inputs.receive_remote(100, {7});
-    ok &= check(inputs.take_rollback_frame() == 100, "late differing input requests rollback at its frame");
+    ok &= check(inputs.receive_remote(100, {7}) && inputs.take_rollback_frame() == 100,
+                "late differing input requests rollback at its frame");
     inputs.rewind_from(100);
     ok &= check(inputs.inputs_for_simulation(100, local, remote) && remote.buttons == 7,
                 "re-simulation uses received remote input");
     ok &= check(inputs.inputs_for_simulation(101, local, remote) && remote.buttons == 7,
                 "missing later input predicts the last known remote input");
-    inputs.receive_remote(101, {7});
-    ok &= check(!inputs.take_rollback_frame(), "matching predicted input needs no rollback");
-    inputs.receive_remote(101, {9});
-    ok &= check(inputs.take_rollback_frame() == 101, "correction identifies the earliest changed frame");
+    ok &= check(inputs.receive_remote(101, {7}) && !inputs.take_rollback_frame(), "matching predicted input needs no rollback");
+    ok &= check(inputs.receive_remote(101, {9}) && inputs.take_rollback_frame() == 101,
+                "correction identifies the earliest changed frame");
     inputs.set_local(104, {4});
     ok &= check(inputs.oldest_frame() == 101 && inputs.size() == 2, "input history prunes entries outside its frame window");
     ok &= check(!inputs.receive_remote(100, {3}), "late input older than the retained window is rejected");

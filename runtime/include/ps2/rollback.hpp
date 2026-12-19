@@ -172,6 +172,7 @@ class InputHistory {
 
 public:
     explicit InputHistory(std::size_t frame_limit) : frame_limit_(frame_limit) {}
+    void set_prediction_seed(const Input &input) { prediction_seed_ = input; }
 
     void set_local(std::uint64_t frame, const Input &input) {
         if (!frame_in_window(frame)) return;
@@ -191,7 +192,7 @@ public:
         entry.has_remote = true;
         update_newest(frame);
         prune();
-        return rollback_frame_ && *rollback_frame_ == frame;
+        return true;
     }
 
     bool inputs_for_simulation(std::uint64_t frame, Input &local, Input &remote) {
@@ -203,17 +204,18 @@ public:
             remote = entry.remote;
             entry.predicted_remote = entry.remote;
         } else {
-            auto prior = frames_.lower_bound(frame);
-            if (prior == frames_.begin()) {
-                remote = Input{};
-            } else {
-                --prior;
-                while (prior != frames_.begin() && !prior->second.has_remote) --prior;
-                remote = prior->second.has_remote ? prior->second.remote : Input{};
-            }
+            remote = predicted_remote(frame);
             entry.predicted_remote = remote;
         }
         entry.simulated = true;
+        return true;
+    }
+
+    bool inputs_for_frame(std::uint64_t frame, Input &local, Input &remote) const {
+        const auto it = frames_.find(frame);
+        if (it == frames_.end() || !it->second.has_local) return false;
+        local = it->second.local;
+        remote = it->second.has_remote ? it->second.remote : predicted_remote(frame);
         return true;
     }
 
@@ -247,6 +249,15 @@ private:
         bool has_local = false, has_remote = false, simulated = false;
     };
 
+    Input predicted_remote(std::uint64_t frame) const {
+        auto prior = frames_.lower_bound(frame);
+        while (prior != frames_.begin()) {
+            --prior;
+            if (prior->second.has_remote) return prior->second.remote;
+        }
+        return prediction_seed_;
+    }
+
     void update_newest(std::uint64_t frame) {
         if (!have_newest_ || frame > newest_frame_) newest_frame_ = frame;
         have_newest_ = true;
@@ -272,6 +283,7 @@ private:
     }
 
     std::size_t frame_limit_;
+    Input prediction_seed_{};
     std::map<std::uint64_t, Entry> frames_;
     std::optional<std::uint64_t> rollback_frame_;
     std::uint64_t newest_frame_ = 0;

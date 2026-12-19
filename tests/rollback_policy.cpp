@@ -28,5 +28,23 @@ int main() {
     ps2::set_rollback_session_active(false);
     ok &= check(!ps2::rollback_session_active(), "rollback session mode can be disabled");
     ok &= check(!ps2::request_rollback_snapshot(false, nullptr, nullptr), "snapshot requests reject missing state storage");
+
+    ok &= check(ps2::rollback_enable_input_history(4), "runtime accepts a bounded input-history window");
+    ps2::set_pad_buttons(3);
+    ps2::latch_pads_now();
+    ps2::RollbackInput local, remote;
+    ok &= check(ps2::rollback_inputs_for_frame(0, local, remote) && local.buttons == 3 && remote.buttons == 0 &&
+                    remote.connected,
+                "frame latch records local input and predicts a connected neutral remote pad");
+    ps2::RollbackInput received;
+    received.buttons = 5;
+    ok &= check(ps2::rollback_submit_remote_input(0, received), "runtime accepts frame-tagged remote input");
+    std::uint64_t rollback_frame = UINT64_MAX;
+    ok &= check(ps2::rollback_take_requested_frame(rollback_frame) && rollback_frame == 0,
+                "runtime exposes the frame that needs rollback");
+    ok &= check(ps2::rollback_inputs_for_frame(0, local, remote) && remote.buttons == 5,
+                "runtime frame history returns the corrected remote input");
+    ps2::rollback_disable_input_history();
+    ok &= check(!ps2::rollback_submit_remote_input(0, received), "disabled runtime history rejects remote input");
     return ok ? 0 : 1;
 }

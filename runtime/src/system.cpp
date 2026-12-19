@@ -47,6 +47,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <iterator>
+#include <memory>
 #include <mutex>
 #include <stdexcept>
 #ifndef __EMSCRIPTEN__
@@ -235,6 +236,8 @@ void apply_presses() {
 std::mutex g_pad_lock;
 PadSample g_pad_in[kPads];
 unsigned g_pad_dirty = 0;  // ports whose state the host changed since the last frame
+std::mutex g_rollback_input_lock;
+std::unique_ptr<rollback::InputHistory<PadSample>> g_rollback_inputs;
 
 void pad_init() {
     static const bool once = [] {
@@ -255,6 +258,18 @@ void latch_pads() {
         g_pad_dirty = 0;
     }
     quick::pads_hook(pads, apply);
+    {
+        std::lock_guard<std::mutex> hold(g_rollback_input_lock);
+        if (g_rollback_inputs) {
+            g_rollback_inputs->set_local(g_frames, pads[0]);
+            PadSample local, remote;
+            if (g_rollback_inputs->inputs_for_simulation(g_frames, local, remote)) {
+                pads[0] = local;
+                pads[1] = remote;
+                apply |= 3u;
+            }
+        }
+    }
     for (int p = 0; p < pad_count(); ++p) {
         if (!(apply & (1u << p))) continue;
         iop::sio2::set_buttons(p, pads[p].buttons);
@@ -1688,6 +1703,82 @@ void set_pad_connected(int pad, bool connected) {
 // For tests without a running emulation (host/pad_test.cpp): take over the host's pad state now, as the next frame boundary would.
 void latch_pads_now() { latch_pads(); }
 std::uint16_t pad_rumble(int pad) { return iop::sio2::rumble(pad); }
+
+namespace {
+
+PadSample to_pad_sample(const RollbackInput &input) {
+    PadSample pad;
+    pad.buttons = input.buttons;
+    std::memcpy(pad.axes, input.axes, sizeof pad.axes);
+    pad.l2 = input.l2;
+    pad.r2 = input.r2;
+    pad.connected = input.connected;
+    return pad;
+}
+
+RollbackInput from_pad_sample(const PadSample &pad) {
+    RollbackInput input;
+    input.buttons = pad.buttons;
+    std::memcpy(input.axes, pad.axes, sizeof input.axes);
+    input.l2 = pad.l2;
+    input.r2 = pad.r2;
+    input.connected = pad.connected;
+    return input;
+}
+
+}
+
+bool rollback_enable_input_history(std::size_t frame_limit) {
+    if (!frame_limit) return false;
+    auto history = std::make_unique<rollback::InputHistory<PadSample>>(frame_limit);
+    PadSample neutral;
+    neutral.connected = true;
+    history->set_prediction_seed(neutral);
+    {
+        std::lock_guard<std::mutex> hold(g_rollback_input_lock);
+        g_rollback_inputs = std::move(history);
+    }
+    set_rollback_session_active(true);
+    return true;
+}
+
+void rollback_disable_input_history() {
+    {
+        std::lock_guard<std::mutex> hold(g_rollback_input_lock);
+        g_rollback_inputs.reset();
+    }
+    {
+        std::lock_guard<std::mutex> hold(g_pad_lock);
+        g_pad_dirty |= 1u << 1;
+    }
+    set_rollback_session_active(false);
+    set_rollback_replaying(false);
+}
+
+bool rollback_submit_remote_input(std::uint64_t frame, const RollbackInput &input) {
+    std::lock_guard<std::mutex> hold(g_rollback_input_lock);
+    return g_rollback_inputs && g_rollback_inputs->receive_remote(frame, to_pad_sample(input));
+}
+
+bool rollback_take_requested_frame(std::uint64_t &frame) {
+    std::lock_guard<std::mutex> hold(g_rollback_input_lock);
+    if (!g_rollback_inputs) return false;
+    const auto requested = g_rollback_inputs->take_rollback_frame();
+    if (!requested) return false;
+    frame = *requested;
+    return true;
+}
+
+bool rollback_inputs_for_frame(std::uint64_t frame, RollbackInput &local, RollbackInput &remote) {
+    std::lock_guard<std::mutex> hold(g_rollback_input_lock);
+    if (!g_rollback_inputs) return false;
+    PadSample local_sample, remote_sample;
+    if (!g_rollback_inputs->inputs_for_frame(frame, local_sample, remote_sample)) return false;
+    local = from_pad_sample(local_sample);
+    remote = from_pad_sample(remote_sample);
+    return true;
+}
+
 void set_audio_sink(std::function<void(const std::int16_t *, std::size_t)> sink) { iop::spu2::set_sink(std::move(sink)); }
 
 

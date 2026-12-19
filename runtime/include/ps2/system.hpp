@@ -1,8 +1,10 @@
 #pragma once
 
 #include "cpu.hpp"
+#include "rollback.hpp"
 
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <string>
 #include <span>
@@ -159,6 +161,25 @@ struct RollbackSnapshot {
 // runs at the next state-safe point. `snapshot` must remain alive until `complete` is called. Restore also restores the memory card,
 // reapplies patches, and enables replay side-effect suppression until set_rollback_replaying(false).
 bool request_rollback_snapshot(bool restore, RollbackSnapshot *snapshot, void (*complete)(bool));
+struct RollbackInput {
+    std::uint16_t buttons = 0;
+    std::uint8_t axes[4] = {0x80, 0x80, 0x80, 0x80};
+    std::uint8_t l2 = 0xFF, r2 = 0xFF;
+    bool connected = true;
+    bool operator==(const RollbackInput &other) const {
+        return buttons == other.buttons && std::memcmp(axes, other.axes, sizeof axes) == 0 &&
+               l2 == other.l2 && r2 == other.r2 && connected == other.connected;
+    }
+};
+// Enables frame-indexed local pad 1 / remote pad 2 prediction. Frame N is the input consumed at the latch after g_frames becomes N.
+// Remote inputs may arrive from any thread and are tagged with that emulation frame number. Inputs older than the retained window
+// are rejected.
+bool rollback_enable_input_history(std::size_t frame_limit);
+void rollback_disable_input_history();
+bool rollback_submit_remote_input(std::uint64_t frame, const RollbackInput &input);
+bool rollback_take_requested_frame(std::uint64_t &frame);
+// Returns the stored local input and received-or-predicted remote input for a frame, for a caller replaying that frame.
+bool rollback_inputs_for_frame(std::uint64_t frame, RollbackInput &local, RollbackInput &remote);
 // Side-effect policy for deterministic resimulation: suppress host audio, presentation, and memory-card disk commits.
 void set_rollback_replaying(bool replaying);
 bool rollback_replaying();
