@@ -240,6 +240,7 @@ unsigned g_pad_dirty = 0;  // ports whose state the host changed since the last 
 std::mutex g_rollback_input_lock;
 std::unique_ptr<rollback::InputHistory<PadSample>> g_rollback_inputs;
 std::uint64_t g_rollback_network_session = 0;
+rollback::ReplayRange g_rollback_replay_range;
 
 void pad_init() {
     static const bool once = [] {
@@ -272,6 +273,7 @@ void latch_pads() {
             }
         }
     }
+    if (g_rollback_replay_range.finish_frame(g_frames)) set_rollback_replaying(false);
     for (int p = 0; p < pad_count(); ++p) {
         if (!(apply & (1u << p))) continue;
         iop::sio2::set_buttons(p, pads[p].buttons);
@@ -1340,16 +1342,37 @@ int run() {
                         if (!snapshot->has_memory_card) snapshot->memory_card.clear();
                         success = true;
                     } else if (snapshot && !snapshot->machine.empty()) {
+                        const std::uint64_t previous_head = g_frames;
                         set_rollback_replaying(true);
                         success = load_state(snapshot->machine.data(), snapshot->machine.size());
+                        if (success && snapshot->has_memory_card)
+                            success = iop::sio2::restore_card_image(snapshot->memory_card);
+                        if (success && rollback_session_active()) {
+                            bool have_input_history = false;
+                            {
+                                std::lock_guard<std::mutex> hold(g_rollback_input_lock);
+                                if (g_rollback_inputs && snapshot->frame != UINT64_MAX) {
+                                    g_rollback_inputs->rewind_from(snapshot->frame + 1);
+                                    have_input_history = true;
+                                }
+                            }
+                            if (!have_input_history || !g_rollback_replay_range.begin(snapshot->frame, previous_head)) {
+                                g_rollback_replay_range.cancel();
+                                set_rollback_replaying(false);
+                            }
+                        }
+                        if (!success) {
+                            g_rollback_replay_range.cancel();
+                            set_rollback_replaying(false);
+                        }
                     }
-                    if (operation == 4 && success) {
-                        success = !snapshot->has_memory_card || iop::sio2::restore_card_image(snapshot->memory_card);
-                        if (!success) halt("Rollback snapshot memory-card state could not be restored.");
-                    }
-                    if (operation == 4 && !success) halt("Rollback state could not be restored safely.");
                 } catch (const std::exception &e) {
                     std::fprintf(stderr, "[rollback] state operation failed: %s\n", e.what());
+                }
+                if (operation == 4 && !success) {
+                    g_rollback_replay_range.cancel();
+                    set_rollback_replaying(false);
+                    halt("Rollback state could not be restored safely.");
                 }
             } else {
                 success = loading ? load_state(g_state_path) : save_state(g_state_path);

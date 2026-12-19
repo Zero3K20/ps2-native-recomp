@@ -58,6 +58,13 @@ int main() {
     ok &= check(ps2::rollback::encode_input_batch(packet.session, input_batch).empty(),
                 "unordered input batch cannot be encoded");
 
+    ps2::rollback::ReplayRange replay;
+    ok &= check(replay.begin(10, 14) && replay.active() && replay.end_frame() == 14,
+                "replay range spans restored frame to old head");
+    ok &= check(!replay.finish_frame(13) && replay.active(), "replay stays active before old head");
+    ok &= check(replay.finish_frame(14) && !replay.active(), "replay stops at old head");
+    ok &= check(!replay.begin(14, 14) && !replay.active(), "replay is skipped when snapshot is already at head");
+
     ps2::rollback::SnapshotRing snapshots(512, 3, 8, 3);
     std::vector<std::uint8_t> state(32);
     for (std::size_t i = 0; i < state.size(); ++i) state[i] = static_cast<std::uint8_t>(i);

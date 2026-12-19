@@ -158,8 +158,8 @@ struct RollbackSnapshot {
     bool has_memory_card = false;
 };
 // Requests a complete in-memory snapshot or restore. Capture waits for the next frame boundary and a state-safe point; restore
-// runs at the next state-safe point. `snapshot` must remain alive until `complete` is called. Restore also restores the memory card,
-// reapplies patches, and enables replay side-effect suppression until set_rollback_replaying(false).
+// runs at the next state-safe point. `snapshot` must remain alive until `complete` is called. Restore also restores the memory card
+// and reapplies patches. During an active rollback session it replays stored inputs through the pre-restore frame automatically.
 bool request_rollback_snapshot(bool restore, RollbackSnapshot *snapshot, void (*complete)(bool));
 struct RollbackInput {
     std::uint16_t buttons = 0;

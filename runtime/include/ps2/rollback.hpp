@@ -138,6 +138,31 @@ inline bool decode_input_batch(std::span<const std::uint8_t> bytes, std::vector<
     return true;
 }
 
+class ReplayRange {
+public:
+    bool begin(std::uint64_t restored_frame, std::uint64_t previous_head) {
+        if (previous_head <= restored_frame) {
+            end_frame_ = 0;
+            return false;
+        }
+        end_frame_ = previous_head;
+        return true;
+    }
+
+    bool finish_frame(std::uint64_t frame) {
+        if (!end_frame_ || frame < end_frame_) return false;
+        end_frame_ = 0;
+        return true;
+    }
+
+    void cancel() { end_frame_ = 0; }
+    bool active() const { return end_frame_ != 0; }
+    std::uint64_t end_frame() const { return end_frame_; }
+
+private:
+    std::uint64_t end_frame_ = 0;
+};
+
 // Stores bounded snapshots as periodic full states and page deltas. Capture
 // and restore should run on the emulation thread at the runtime's safe point.
 class SnapshotRing {
