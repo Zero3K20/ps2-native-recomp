@@ -56,6 +56,12 @@ int main() {
                 "runtime exposes the frame that needs rollback");
     ok &= check(ps2::rollback_inputs_for_frame(0, local, remote) && remote.buttons == 5,
                 "runtime frame history returns the corrected remote input");
+    ps2::set_rollback_replaying(true);
+    ps2::set_pad_buttons(11);
+    ps2::latch_pads_now();
+    ok &= check(ps2::rollback_inputs_for_frame(0, local, remote) && local.buttons == 3 && remote.buttons == 5,
+                "replay reuses recorded local input instead of sampling changed host input");
+    ps2::set_rollback_replaying(false);
     ps2::rollback::InputPacket packet;
     packet.session = 0x12345678;
     packet.frame = 0;

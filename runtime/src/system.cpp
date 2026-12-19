@@ -263,7 +263,7 @@ void latch_pads() {
     {
         std::lock_guard<std::mutex> hold(g_rollback_input_lock);
         if (g_rollback_inputs) {
-            g_rollback_inputs->set_local(g_frames, pads[0]);
+            if (!rollback_replaying()) g_rollback_inputs->set_local(g_frames, pads[0]);
             PadSample local, remote;
             if (g_rollback_inputs->inputs_for_simulation(g_frames, local, remote)) {
                 pads[0] = local;
