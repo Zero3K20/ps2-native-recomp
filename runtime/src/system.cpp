@@ -246,7 +246,7 @@ std::unique_ptr<rollback::SnapshotRing> g_rollback_snapshots;
 std::uint64_t g_rollback_last_snapshot_frame = 0;
 bool g_rollback_has_snapshot_frame = false;
 RollbackSnapshot g_rollback_automatic_restore;
-std::uint64_t g_rollback_last_restore_attempt_head = UINT64_MAX;
+rollback::RestoreAttemptGate g_rollback_restore_attempt_gate;
 
 void pad_init() {
     static const bool once = [] {
@@ -843,6 +843,7 @@ void capture_rollback_snapshot_if_needed() {
                              static_cast<unsigned long long>(snapshot.frame));
             g_rollback_last_snapshot_frame = snapshot.frame;
             g_rollback_has_snapshot_frame = true;
+            g_rollback_restore_attempt_gate.reset();
         }
     } catch (const std::exception &e) {
         std::fprintf(stderr, "[rollback] snapshot frame %llu failed: %s\n",
@@ -855,7 +856,7 @@ void schedule_pending_rollback_restore() {
         g_state_operation.load(std::memory_order_acquire) != 0)
         return;
     const std::uint64_t head = g_rollback_frame.load(std::memory_order_acquire);
-    if (g_rollback_last_restore_attempt_head == head) return;
+    if (!g_rollback_restore_attempt_gate.should_attempt(head)) return;
 
     std::optional<std::uint64_t> corrected_frame;
     {
@@ -864,7 +865,7 @@ void schedule_pending_rollback_restore() {
     }
     if (!corrected_frame) return;
 
-    g_rollback_last_restore_attempt_head = head;
+    g_rollback_restore_attempt_gate.mark_attempt(head);
     if (rollback_request_restore_for_input(*corrected_frame, &g_rollback_automatic_restore,
                                            [](bool) {})) {
         std::lock_guard<std::mutex> hold(g_rollback_input_lock);
@@ -1912,7 +1913,7 @@ bool rollback_enable_snapshot_history(std::size_t byte_limit, std::size_t frame_
     g_rollback_snapshots = std::move(history);
     g_rollback_has_snapshot_frame = false;
     g_rollback_last_snapshot_frame = 0;
-    g_rollback_last_restore_attempt_head = UINT64_MAX;
+    g_rollback_restore_attempt_gate.reset();
     return true;
 }
 
@@ -1921,7 +1922,7 @@ void rollback_disable_snapshot_history() {
     g_rollback_snapshots.reset();
     g_rollback_has_snapshot_frame = false;
     g_rollback_last_snapshot_frame = 0;
-    g_rollback_last_restore_attempt_head = UINT64_MAX;
+    g_rollback_restore_attempt_gate.reset();
 }
 
 bool rollback_snapshot_window(std::uint64_t &oldest_frame, std::uint64_t &newest_frame) {
@@ -1997,7 +1998,9 @@ bool rollback_request_restore_for_input(std::uint64_t input_frame, RollbackSnaps
 
 bool rollback_submit_remote_input(std::uint64_t frame, const RollbackInput &input) {
     std::lock_guard<std::mutex> hold(g_rollback_input_lock);
-    return g_rollback_inputs && g_rollback_inputs->receive_remote(frame, to_pad_sample(input));
+    if (!g_rollback_inputs || !g_rollback_inputs->receive_remote(frame, to_pad_sample(input))) return false;
+    g_rollback_restore_attempt_gate.reset();
+    return true;
 }
 
 bool rollback_set_network_session(std::uint64_t session_id) {
@@ -2019,7 +2022,9 @@ bool rollback_receive_remote_packet(std::span<const std::uint8_t> bytes) {
     input.l2 = packet.input.l2;
     input.r2 = packet.input.r2;
     input.connected = packet.input.connected;
-    return g_rollback_inputs->receive_remote(packet.frame, to_pad_sample(input));
+    if (!g_rollback_inputs->receive_remote(packet.frame, to_pad_sample(input))) return false;
+    g_rollback_restore_attempt_gate.reset();
+    return true;
 }
 
 bool rollback_receive_remote_batch(std::span<const std::uint8_t> bytes) {
@@ -2039,7 +2044,9 @@ bool rollback_receive_remote_batch(std::span<const std::uint8_t> bytes) {
         input.connected = packet.input.connected;
         inputs.push_back({packet.frame, to_pad_sample(input)});
     }
-    return g_rollback_inputs->receive_remote_batch(inputs);
+    if (!g_rollback_inputs->receive_remote_batch(inputs)) return false;
+    g_rollback_restore_attempt_gate.reset();
+    return true;
 }
 
 bool rollback_make_local_input_batch(std::uint64_t newest_frame, std::size_t count, std::vector<std::uint8_t> &bytes) {

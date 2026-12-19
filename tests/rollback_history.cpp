@@ -81,6 +81,15 @@ int main() {
     ok &= check(replay.finish_frame(14) && !replay.active(), "replay stops at old head");
     ok &= check(!replay.begin(14, 14) && !replay.active(), "replay is skipped when snapshot is already at head");
 
+    ps2::rollback::RestoreAttemptGate restore_gate;
+    ok &= check(restore_gate.should_attempt(20), "restore gate allows the first attempt at a frame head");
+    restore_gate.mark_attempt(20);
+    ok &= check(!restore_gate.should_attempt(20) && restore_gate.should_attempt(21),
+                "restore gate suppresses repeated attempts but permits the next head");
+    restore_gate.reset();
+    ok &= check(restore_gate.should_attempt(20),
+                "new rollback prerequisites allow retrying at the same frame head");
+
     ps2::rollback::SnapshotRing snapshots(512, 3, 8, 3);
     std::vector<std::uint8_t> state(32);
     for (std::size_t i = 0; i < state.size(); ++i) state[i] = static_cast<std::uint8_t>(i);
