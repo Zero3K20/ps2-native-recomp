@@ -1932,6 +1932,18 @@ bool rollback_snapshot_window(std::uint64_t &oldest_frame, std::uint64_t &newest
     return true;
 }
 
+bool rollback_snapshot_hash(std::uint64_t frame, std::uint64_t &hash) {
+    std::lock_guard<std::mutex> hold(g_rollback_snapshots_lock);
+    return g_rollback_snapshots && g_rollback_snapshots->hash(frame, hash);
+}
+
+bool rollback_compare_snapshot_hash(std::uint64_t frame, std::uint64_t remote_hash, bool &matches) {
+    std::uint64_t local_hash = 0;
+    if (!rollback_snapshot_hash(frame, local_hash)) return false;
+    matches = local_hash == remote_hash;
+    return true;
+}
+
 bool rollback_request_restore_for_input(std::uint64_t input_frame, RollbackSnapshot *storage, void (*complete)(bool)) {
     if (!input_frame || !storage || !complete) return false;
     std::vector<std::uint8_t> image;

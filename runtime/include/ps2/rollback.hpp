@@ -138,6 +138,15 @@ inline bool decode_input_batch(std::span<const std::uint8_t> bytes, std::vector<
     return true;
 }
 
+inline std::uint64_t state_hash(std::span<const std::uint8_t> bytes) {
+    std::uint64_t hash = 14695981039346656037ull;
+    for (const std::uint8_t byte : bytes) {
+        hash ^= byte;
+        hash *= 1099511628211ull;
+    }
+    return hash;
+}
+
 class ReplayRange {
 public:
     bool begin(std::uint64_t restored_frame, std::uint64_t previous_head) {
@@ -215,6 +224,13 @@ public:
     bool restore(std::uint64_t frame, std::vector<std::uint8_t> &image) const {
         const auto target = find_frame(frame);
         return target && materialize(*target, image);
+    }
+
+    bool hash(std::uint64_t frame, std::uint64_t &result) const {
+        std::vector<std::uint8_t> image;
+        if (!restore(frame, image)) return false;
+        result = state_hash(image);
+        return true;
     }
 
     bool restore_at_or_before(std::uint64_t frame, std::uint64_t &restored_frame, std::vector<std::uint8_t> &image) const {

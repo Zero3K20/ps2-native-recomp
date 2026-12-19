@@ -36,6 +36,11 @@ int main() {
     std::uint64_t oldest_snapshot = 0, newest_snapshot = 0;
     ok &= check(!ps2::rollback_snapshot_window(oldest_snapshot, newest_snapshot),
                 "snapshot window remains empty until an emulation safe point");
+    std::uint64_t state_hash = 0;
+    bool hashes_match = true;
+    ok &= check(!ps2::rollback_snapshot_hash(0, state_hash) &&
+                    !ps2::rollback_compare_snapshot_hash(0, state_hash, hashes_match),
+                "runtime hash comparison rejects frames without retained snapshots");
     ps2::RollbackSnapshot restore_storage;
     ok &= check(!ps2::rollback_request_restore_for_input(0, &restore_storage, nullptr),
                 "rollback restore rejects missing snapshot history");

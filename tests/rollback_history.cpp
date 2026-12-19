@@ -83,6 +83,12 @@ int main() {
     ok &= check(snapshots.restore(11, restored) && restored == frame11, "restore promoted oldest retained snapshot");
     ok &= check(snapshots.restore(12, restored) && restored == frame12, "restore intermediate delta");
     ok &= check(snapshots.restore(13, restored) && restored == frame13, "restore newest delta");
+    std::uint64_t frame_hash = 0, repeated_hash = 0;
+    ok &= check(snapshots.hash(12, frame_hash) && snapshots.hash(12, repeated_hash) && frame_hash == repeated_hash,
+                "snapshot hash is stable for the same frame");
+    ok &= check(snapshots.hash(13, repeated_hash) && frame_hash != repeated_hash,
+                "snapshot hash detects a changed machine image");
+    ok &= check(!snapshots.hash(99, repeated_hash), "snapshot hash rejects frames outside retained history");
     std::uint64_t restored_frame = UINT64_MAX;
     ok &= check(snapshots.restore_at_or_before(12, restored_frame, restored) && restored_frame == 12 && restored == frame12,
                 "select newest snapshot at or before requested frame");
