@@ -74,6 +74,7 @@ inline bool decode_input_packet(std::span<const std::uint8_t> bytes, InputPacket
     decoded.input.l2 = bytes[30];
     decoded.input.r2 = bytes[31];
     decoded.input.connected = (bytes[5] & 1) != 0;
+    if (!decoded.session) return false;
     packet = decoded;
     return true;
 }

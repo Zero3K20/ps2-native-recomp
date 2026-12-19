@@ -38,6 +38,11 @@ int main() {
                 "unknown input packet flags are rejected");
     ok &= check(!ps2::rollback::decode_input_packet(std::span(encoded_packet).first(encoded_packet.size() - 1), decoded_packet),
                 "truncated input packet is rejected");
+    auto empty_session_packet = packet;
+    empty_session_packet.session = 0;
+    const auto encoded_empty_session = ps2::rollback::encode_input_packet(empty_session_packet);
+    ok &= check(!ps2::rollback::decode_input_packet(encoded_empty_session, decoded_packet) && decoded_packet == packet,
+                "input packet rejects an empty session without changing output");
 
     ps2::rollback::StateHashPacket hash_packet{packet.session, packet.frame, 0xA1B2C3D4E5F60718};
     const auto encoded_hash_packet = ps2::rollback::encode_state_hash_packet(hash_packet);
