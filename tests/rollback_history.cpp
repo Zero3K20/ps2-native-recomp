@@ -96,10 +96,16 @@ int main() {
     ok &= check(inputs.inputs_for_simulation(101, local, remote) && remote.buttons == 7,
                 "missing later input predicts the last known remote input");
     ok &= check(inputs.receive_remote(101, {7}) && !inputs.take_rollback_frame(), "matching predicted input needs no rollback");
-    ok &= check(inputs.receive_remote(101, {9}) && inputs.take_rollback_frame() == 101,
-                "correction identifies the earliest changed frame");
+    ok &= check(inputs.receive_remote(101, {7}), "identical retransmitted remote input is idempotent");
+    inputs.set_local(102, {3});
+    ok &= check(inputs.inputs_for_simulation(102, local, remote) && remote.buttons == 7,
+                "later frame continues predicting last received input");
+    ok &= check(inputs.receive_remote(102, {9}) && inputs.take_rollback_frame() == 102,
+                "late input correction identifies its changed frame");
+    ok &= check(!inputs.receive_remote(102, {8}) && !inputs.take_rollback_frame(),
+                "conflicting retransmitted remote input is rejected");
     inputs.set_local(104, {4});
-    ok &= check(inputs.oldest_frame() == 101 && inputs.size() == 2, "input history prunes entries outside its frame window");
+    ok &= check(inputs.oldest_frame() == 101 && inputs.size() == 3, "input history prunes entries outside its frame window");
     ok &= check(!inputs.receive_remote(100, {3}), "late input older than the retained window is rejected");
     ok &= check(!inputs.inputs_for_simulation(100, local, remote), "pruned local input cannot be simulated");
 
@@ -119,9 +125,14 @@ int main() {
     const std::array<ps2::rollback::InputHistory<Input>::RemoteFrame, 2> remote_batch{{{1, {7}}, {2, {8}}}};
     ok &= check(batched_inputs.receive_remote_batch(remote_batch) && batched_inputs.take_rollback_frame() == 1,
                 "remote input batch applies and reports earliest correction");
+    batched_inputs.set_local(3, {3});
     const std::array<ps2::rollback::InputHistory<Input>::RemoteFrame, 2> invalid_remote_batch{{{3, {9}}, {2, {8}}}};
-    ok &= check(!batched_inputs.receive_remote_batch(invalid_remote_batch) && batched_inputs.size() == 2,
+    ok &= check(!batched_inputs.receive_remote_batch(invalid_remote_batch) && batched_inputs.size() == 3,
                 "invalid input batch is rejected atomically");
+    const std::array<ps2::rollback::InputHistory<Input>::RemoteFrame, 2> conflicting_remote_batch{{{2, {6}}, {3, {9}}}};
+    ok &= check(!batched_inputs.receive_remote_batch(conflicting_remote_batch) && batched_inputs.size() == 3 &&
+                    batched_inputs.inputs_for_frame(3, local, remote) && remote.buttons == 8,
+                "batch conflicting with received input is rejected atomically");
 
     return ok ? 0 : 1;
 }

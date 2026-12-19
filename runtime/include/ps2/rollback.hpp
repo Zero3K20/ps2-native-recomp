@@ -318,6 +318,8 @@ public:
 
     bool receive_remote(std::uint64_t frame, const Input &input) {
         if (!frame_in_window(frame)) return false;
+        const auto existing = frames_.find(frame);
+        if (existing != frames_.end() && existing->second.has_remote && existing->second.remote != input) return false;
         apply_remote(frame, input);
         update_newest(frame);
         prune();
@@ -328,6 +330,9 @@ public:
         if (inputs.empty() || inputs.size() > frame_limit_) return false;
         for (std::size_t i = 0; i < inputs.size(); ++i) {
             if (!frame_in_window(inputs[i].frame) || (i && inputs[i - 1].frame >= inputs[i].frame)) return false;
+            const auto existing = frames_.find(inputs[i].frame);
+            if (existing != frames_.end() && existing->second.has_remote && existing->second.remote != inputs[i].input)
+                return false;
         }
         if (inputs.back().frame - inputs.front().frame >= frame_limit_) return false;
         for (const RemoteFrame &input : inputs) {
