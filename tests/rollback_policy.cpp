@@ -32,6 +32,13 @@ int main() {
 
     ok &= check(ps2::rollback_enable_input_history(4), "runtime accepts a bounded input-history window");
     ok &= check(ps2::rollback_set_network_session(0x12345678), "runtime configures a network session identifier");
+    ok &= check(ps2::rollback_enable_snapshot_history(1024 * 1024, 4), "runtime enables bounded automatic snapshot history");
+    std::uint64_t oldest_snapshot = 0, newest_snapshot = 0;
+    ok &= check(!ps2::rollback_snapshot_window(oldest_snapshot, newest_snapshot),
+                "snapshot window remains empty until an emulation safe point");
+    ps2::RollbackSnapshot restore_storage;
+    ok &= check(!ps2::rollback_request_restore_for_input(0, &restore_storage, nullptr),
+                "rollback restore rejects input frame zero without a prior snapshot");
     ps2::set_pad_buttons(3);
     ps2::latch_pads_now();
     ps2::RollbackInput local, remote;
@@ -97,5 +104,7 @@ int main() {
     ps2::rollback_disable_input_history();
     ok &= check(!ps2::rollback_submit_remote_input(0, received), "disabled runtime history rejects remote input");
     ok &= check(!ps2::rollback_receive_remote_packet(encoded_packet), "disabled runtime history rejects remote packets");
+    ok &= check(!ps2::rollback_snapshot_window(oldest_snapshot, newest_snapshot),
+                "disabling rollback session releases automatic snapshot history");
     return ok ? 0 : 1;
 }

@@ -83,6 +83,16 @@ int main() {
     ok &= check(snapshots.restore(11, restored) && restored == frame11, "restore promoted oldest retained snapshot");
     ok &= check(snapshots.restore(12, restored) && restored == frame12, "restore intermediate delta");
     ok &= check(snapshots.restore(13, restored) && restored == frame13, "restore newest delta");
+    std::uint64_t restored_frame = UINT64_MAX;
+    ok &= check(snapshots.restore_at_or_before(12, restored_frame, restored) && restored_frame == 12 && restored == frame12,
+                "select newest snapshot at or before requested frame");
+    ok &= check(snapshots.discard_after(12) && snapshots.newest_frame() == 12 && snapshots.restore(12, restored) &&
+                    restored == frame12 && !snapshots.restore(13, restored),
+                "discard snapshots from abandoned timeline");
+    state = frame12;
+    state[30] ^= 0x3C;
+    ok &= check(snapshots.capture(13, state) && snapshots.restore(13, restored) && restored == frame13,
+                "capture valid replayed frame after timeline discard");
     ok &= check(!snapshots.restore(10, restored), "evicted snapshot is unavailable");
     ok &= check(snapshots.bytes_used() <= 512, "snapshot payload respects byte limit");
     ps2::rollback::SnapshotRing too_small(8, 2, 4, 2);

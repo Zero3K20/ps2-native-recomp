@@ -176,6 +176,13 @@ struct RollbackInput {
 // are rejected.
 bool rollback_enable_input_history(std::size_t frame_limit);
 void rollback_disable_input_history();
+// Opt-in automatic frame-boundary snapshot history. `byte_limit` bounds the
+// retained serialized machine/card images; capture still serializes the machine at each safe frame point.
+bool rollback_enable_snapshot_history(std::size_t byte_limit, std::size_t frame_limit);
+void rollback_disable_snapshot_history();
+bool rollback_snapshot_window(std::uint64_t &oldest_frame, std::uint64_t &newest_frame);
+// Restores the newest retained snapshot strictly before the corrected input frame, then replays through the previous head.
+bool rollback_request_restore_for_input(std::uint64_t input_frame, RollbackSnapshot *storage, void (*complete)(bool));
 bool rollback_submit_remote_input(std::uint64_t frame, const RollbackInput &input);
 bool rollback_set_network_session(std::uint64_t session_id);
 bool rollback_receive_remote_packet(std::span<const std::uint8_t> packet);

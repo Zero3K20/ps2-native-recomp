@@ -241,6 +241,10 @@ std::mutex g_rollback_input_lock;
 std::unique_ptr<rollback::InputHistory<PadSample>> g_rollback_inputs;
 std::uint64_t g_rollback_network_session = 0;
 rollback::ReplayRange g_rollback_replay_range;
+std::mutex g_rollback_snapshots_lock;
+std::unique_ptr<rollback::SnapshotRing> g_rollback_snapshots;
+std::uint64_t g_rollback_last_snapshot_frame = 0;
+bool g_rollback_has_snapshot_frame = false;
 
 void pad_init() {
     static const bool once = [] {
@@ -761,6 +765,87 @@ void machine_state(state::Stream &s) {
     iop::state(s);
     sif::state(s);
     s.tag("end");
+}
+
+constexpr std::size_t kRollbackImageHeaderSize = 24;
+constexpr std::uint8_t kRollbackImageHasCard = 1;
+
+void append_u64(std::vector<std::uint8_t> &bytes, std::size_t offset, std::uint64_t value) {
+    for (unsigned i = 0; i < 8; ++i) bytes[offset + i] = static_cast<std::uint8_t>(value >> (i * 8));
+}
+
+std::uint64_t read_u64(const std::uint8_t *bytes) {
+    std::uint64_t value = 0;
+    for (unsigned i = 0; i < 8; ++i) value |= static_cast<std::uint64_t>(bytes[i]) << (i * 8);
+    return value;
+}
+
+std::vector<std::uint8_t> rollback_image(const RollbackSnapshot &snapshot) {
+    if (snapshot.machine.empty() || (snapshot.has_memory_card && snapshot.memory_card.empty())) return {};
+    std::vector<std::uint8_t> bytes(kRollbackImageHeaderSize + snapshot.machine.size() + snapshot.memory_card.size());
+    bytes[0] = 'R';
+    bytes[1] = 'B';
+    bytes[2] = 'S';
+    bytes[3] = '1';
+    bytes[4] = 1;
+    bytes[5] = snapshot.has_memory_card ? kRollbackImageHasCard : 0;
+    append_u64(bytes, 8, snapshot.machine.size());
+    append_u64(bytes, 16, snapshot.memory_card.size());
+    std::copy(snapshot.machine.begin(), snapshot.machine.end(), bytes.begin() + kRollbackImageHeaderSize);
+    std::copy(snapshot.memory_card.begin(), snapshot.memory_card.end(),
+              bytes.begin() + kRollbackImageHeaderSize + snapshot.machine.size());
+    return bytes;
+}
+
+bool rollback_snapshot_from_image(std::span<const std::uint8_t> bytes, std::uint64_t frame, RollbackSnapshot &snapshot) {
+    if (bytes.size() < kRollbackImageHeaderSize || bytes[0] != 'R' || bytes[1] != 'B' || bytes[2] != 'S' ||
+        bytes[3] != '1' || bytes[4] != 1 || (bytes[5] & ~kRollbackImageHasCard) || bytes[6] || bytes[7])
+        return false;
+    const std::uint64_t machine_size = read_u64(bytes.data() + 8);
+    const std::uint64_t card_size = read_u64(bytes.data() + 16);
+    if (!machine_size || machine_size > bytes.size() - kRollbackImageHeaderSize ||
+        card_size != bytes.size() - kRollbackImageHeaderSize - machine_size ||
+        (!!(bytes[5] & kRollbackImageHasCard) != (card_size != 0)))
+        return false;
+    RollbackSnapshot decoded;
+    decoded.frame = frame;
+    decoded.machine.assign(bytes.begin() + kRollbackImageHeaderSize,
+                           bytes.begin() + kRollbackImageHeaderSize + machine_size);
+    decoded.has_memory_card = (bytes[5] & kRollbackImageHasCard) != 0;
+    if (decoded.has_memory_card)
+        decoded.memory_card.assign(bytes.end() - static_cast<std::ptrdiff_t>(card_size), bytes.end());
+    snapshot = std::move(decoded);
+    return true;
+}
+
+void capture_rollback_snapshot_if_needed() {
+    if (!rollback_session_active() || !kernel::state_safe() || !g_frames) return;
+    {
+        std::lock_guard<std::mutex> hold(g_rollback_snapshots_lock);
+        if (!g_rollback_snapshots || (g_rollback_has_snapshot_frame && g_rollback_last_snapshot_frame == g_frames)) return;
+    }
+
+    RollbackSnapshot snapshot;
+    try {
+        state::Writer writer;
+        machine_state(writer);
+        snapshot.machine = std::move(writer.out);
+        snapshot.frame = g_frames;
+        snapshot.has_memory_card = iop::sio2::card_image(snapshot.memory_card, true);
+        if (!snapshot.has_memory_card) snapshot.memory_card.clear();
+        const auto image = rollback_image(snapshot);
+        std::lock_guard<std::mutex> hold(g_rollback_snapshots_lock);
+        if (g_rollback_snapshots) {
+            if (!g_rollback_snapshots->capture(snapshot.frame, image))
+                std::fprintf(stderr, "[rollback] snapshot frame %llu could not be retained\n",
+                             static_cast<unsigned long long>(snapshot.frame));
+            g_rollback_last_snapshot_frame = snapshot.frame;
+            g_rollback_has_snapshot_frame = true;
+        }
+    } catch (const std::exception &e) {
+        std::fprintf(stderr, "[rollback] snapshot frame %llu failed: %s\n",
+                     static_cast<unsigned long long>(g_frames), e.what());
+    }
 }
 
 }
@@ -1356,6 +1441,14 @@ int run() {
                                     have_input_history = true;
                                 }
                             }
+                            {
+                                std::lock_guard<std::mutex> hold(g_rollback_snapshots_lock);
+                                if (g_rollback_snapshots) {
+                                    g_rollback_snapshots->discard_after(snapshot->frame);
+                                    g_rollback_last_snapshot_frame = snapshot->frame;
+                                    g_rollback_has_snapshot_frame = true;
+                                }
+                            }
                             if (!have_input_history || !g_rollback_replay_range.begin(snapshot->frame, previous_head)) {
                                 g_rollback_replay_range.cancel();
                                 set_rollback_replaying(false);
@@ -1391,6 +1484,7 @@ int run() {
             if (!rollback_operation && loading && !success) halt("Quick load failed. Reload the player to continue safely.");
             if (g_halted) break;
         }
+        capture_rollback_snapshot_if_needed();
         if (g_state_request) {
             g_state_request = false;
             if (g_file_state_request) {
@@ -1781,8 +1875,48 @@ void rollback_disable_input_history() {
         std::lock_guard<std::mutex> hold(g_pad_lock);
         g_pad_dirty |= 1u << 1;
     }
+    rollback_disable_snapshot_history();
     set_rollback_session_active(false);
     set_rollback_replaying(false);
+}
+
+bool rollback_enable_snapshot_history(std::size_t byte_limit, std::size_t frame_limit) {
+    if (!byte_limit || !frame_limit || !rollback_session_active()) return false;
+    auto history = std::make_unique<rollback::SnapshotRing>(byte_limit, frame_limit);
+    std::lock_guard<std::mutex> hold(g_rollback_snapshots_lock);
+    g_rollback_snapshots = std::move(history);
+    g_rollback_has_snapshot_frame = false;
+    g_rollback_last_snapshot_frame = 0;
+    return true;
+}
+
+void rollback_disable_snapshot_history() {
+    std::lock_guard<std::mutex> hold(g_rollback_snapshots_lock);
+    g_rollback_snapshots.reset();
+    g_rollback_has_snapshot_frame = false;
+    g_rollback_last_snapshot_frame = 0;
+}
+
+bool rollback_snapshot_window(std::uint64_t &oldest_frame, std::uint64_t &newest_frame) {
+    std::lock_guard<std::mutex> hold(g_rollback_snapshots_lock);
+    if (!g_rollback_snapshots || !g_rollback_snapshots->size()) return false;
+    oldest_frame = g_rollback_snapshots->oldest_frame();
+    newest_frame = g_rollback_snapshots->newest_frame();
+    return true;
+}
+
+bool rollback_request_restore_for_input(std::uint64_t input_frame, RollbackSnapshot *storage, void (*complete)(bool)) {
+    if (!input_frame || !storage || !complete) return false;
+    std::vector<std::uint8_t> image;
+    std::uint64_t snapshot_frame = 0;
+    {
+        std::lock_guard<std::mutex> hold(g_rollback_snapshots_lock);
+        if (!g_rollback_snapshots ||
+            !g_rollback_snapshots->restore_at_or_before(input_frame - 1, snapshot_frame, image))
+            return false;
+    }
+    if (!rollback_snapshot_from_image(image, snapshot_frame, *storage)) return false;
+    return request_rollback_snapshot(true, storage, complete);
 }
 
 bool rollback_submit_remote_input(std::uint64_t frame, const RollbackInput &input) {

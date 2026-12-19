@@ -213,22 +213,34 @@ public:
     }
 
     bool restore(std::uint64_t frame, std::vector<std::uint8_t> &image) const {
+        const auto target = find_frame(frame);
+        return target && materialize(*target, image);
+    }
+
+    bool restore_at_or_before(std::uint64_t frame, std::uint64_t &restored_frame, std::vector<std::uint8_t> &image) const {
         if (snapshots_.empty() || !snapshots_.front().full) return false;
         std::size_t target = snapshots_.size();
-        for (std::size_t i = 0; i < snapshots_.size(); ++i) {
-            if (snapshots_[i].frame == frame) {
-                target = i;
+        for (std::size_t i = snapshots_.size(); i > 0; --i) {
+            if (snapshots_[i - 1].frame <= frame) {
+                target = i - 1;
                 break;
             }
         }
-        if (target == snapshots_.size()) return false;
-        image = snapshots_.front().data;
-        for (std::size_t i = 1; i <= target; ++i) {
-            const Snapshot &snapshot = snapshots_[i];
-            if (snapshot.full) image = snapshot.data;
-            else if (!apply_delta(snapshot, image)) return false;
+        if (target == snapshots_.size() || !materialize(target, image)) return false;
+        restored_frame = snapshots_[target].frame;
+        return true;
+    }
+
+    bool discard_after(std::uint64_t frame) {
+        const auto target = find_frame(frame);
+        if (!target || !materialize(*target, shadow_)) return false;
+        while (snapshots_.size() > *target + 1) {
+            used_bytes_ -= snapshots_.back().data.size();
+            snapshots_.pop_back();
         }
-        return image.size() == snapshots_[target].size;
+        captures_since_full_ = 0;
+        for (std::size_t i = snapshots_.size(); i > 0 && !snapshots_[i - 1].full; --i) ++captures_since_full_;
+        return true;
     }
 
     void clear() {
@@ -250,6 +262,23 @@ private:
         bool full = false;
         std::vector<std::uint8_t> data;
     };
+
+    std::optional<std::size_t> find_frame(std::uint64_t frame) const {
+        for (std::size_t i = 0; i < snapshots_.size(); ++i)
+            if (snapshots_[i].frame == frame) return i;
+        return std::nullopt;
+    }
+
+    bool materialize(std::size_t target, std::vector<std::uint8_t> &image) const {
+        if (target >= snapshots_.size() || snapshots_.empty() || !snapshots_.front().full) return false;
+        image = snapshots_.front().data;
+        for (std::size_t i = 1; i <= target; ++i) {
+            const Snapshot &snapshot = snapshots_[i];
+            if (snapshot.full) image = snapshot.data;
+            else if (!apply_delta(snapshot, image)) return false;
+        }
+        return image.size() == snapshots_[target].size;
+    }
 
     static void append_u32(std::vector<std::uint8_t> &out, std::uint32_t value) {
         for (unsigned i = 0; i < 4; ++i) out.push_back(static_cast<std::uint8_t>(value >> (i * 8)));
