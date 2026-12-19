@@ -107,6 +107,7 @@ int main() {
                 "first frame predicts neutral remote input");
     ok &= check(inputs.receive_remote(100, {7}) && inputs.take_rollback_frame() == 100,
                 "late differing input requests rollback at its frame");
+    ok &= check(!inputs.pending_rollback_frame(), "taking rollback request clears pending correction");
     inputs.rewind_from(100);
     ok &= check(inputs.inputs_for_simulation(100, local, remote) && remote.buttons == 7,
                 "re-simulation uses received remote input");
@@ -133,6 +134,14 @@ int main() {
                 "first late input requests rollback");
     ok &= check(retransmitted_inputs.receive_remote(1, {7}) && !retransmitted_inputs.take_rollback_frame(),
                 "identical retransmission does not re-request rollback");
+    retransmitted_inputs.set_local(2, {2});
+    retransmitted_inputs.inputs_for_simulation(2, local, remote);
+    ok &= check(retransmitted_inputs.receive_remote(2, {8}) && retransmitted_inputs.pending_rollback_frame() == 2,
+                "pending correction can be inspected without consuming it");
+    retransmitted_inputs.acknowledge_rollback_frame(1);
+    ok &= check(retransmitted_inputs.pending_rollback_frame() == 2, "stale acknowledgement preserves newer correction");
+    retransmitted_inputs.acknowledge_rollback_frame(2);
+    ok &= check(!retransmitted_inputs.pending_rollback_frame(), "successful scheduling acknowledges correction");
 
     ps2::rollback::InputHistory<Input> bounded_inputs(4);
     bounded_inputs.set_frame_anchor(100);

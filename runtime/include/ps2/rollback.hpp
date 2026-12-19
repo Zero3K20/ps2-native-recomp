@@ -452,6 +452,12 @@ public:
         return frame;
     }
 
+    std::optional<std::uint64_t> pending_rollback_frame() const { return rollback_frame_; }
+
+    void acknowledge_rollback_frame(std::uint64_t frame) {
+        if (rollback_frame_ && *rollback_frame_ == frame) rollback_frame_.reset();
+    }
+
     // Keep received inputs, but mark simulated results at and after this frame
     // stale so they can be recomputed with corrected remote input.
     void rewind_from(std::uint64_t frame) {

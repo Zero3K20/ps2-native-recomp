@@ -245,6 +245,8 @@ std::mutex g_rollback_snapshots_lock;
 std::unique_ptr<rollback::SnapshotRing> g_rollback_snapshots;
 std::uint64_t g_rollback_last_snapshot_frame = 0;
 bool g_rollback_has_snapshot_frame = false;
+RollbackSnapshot g_rollback_automatic_restore;
+std::uint64_t g_rollback_last_restore_attempt_head = UINT64_MAX;
 
 void pad_init() {
     static const bool once = [] {
@@ -845,6 +847,28 @@ void capture_rollback_snapshot_if_needed() {
     } catch (const std::exception &e) {
         std::fprintf(stderr, "[rollback] snapshot frame %llu failed: %s\n",
                      static_cast<unsigned long long>(g_frames), e.what());
+    }
+}
+
+void schedule_pending_rollback_restore() {
+    if (!rollback_session_active() || rollback_replaying() ||
+        g_state_operation.load(std::memory_order_acquire) != 0)
+        return;
+    const std::uint64_t head = g_rollback_frame.load(std::memory_order_acquire);
+    if (g_rollback_last_restore_attempt_head == head) return;
+
+    std::optional<std::uint64_t> corrected_frame;
+    {
+        std::lock_guard<std::mutex> hold(g_rollback_input_lock);
+        if (g_rollback_inputs) corrected_frame = g_rollback_inputs->pending_rollback_frame();
+    }
+    if (!corrected_frame) return;
+
+    g_rollback_last_restore_attempt_head = head;
+    if (rollback_request_restore_for_input(*corrected_frame, &g_rollback_automatic_restore,
+                                           [](bool) {})) {
+        std::lock_guard<std::mutex> hold(g_rollback_input_lock);
+        if (g_rollback_inputs) g_rollback_inputs->acknowledge_rollback_frame(*corrected_frame);
     }
 }
 
@@ -1485,6 +1509,7 @@ int run() {
             if (g_halted) break;
         }
         capture_rollback_snapshot_if_needed();
+        schedule_pending_rollback_restore();
         if (g_state_request) {
             g_state_request = false;
             if (g_file_state_request) {
@@ -1887,6 +1912,7 @@ bool rollback_enable_snapshot_history(std::size_t byte_limit, std::size_t frame_
     g_rollback_snapshots = std::move(history);
     g_rollback_has_snapshot_frame = false;
     g_rollback_last_snapshot_frame = 0;
+    g_rollback_last_restore_attempt_head = UINT64_MAX;
     return true;
 }
 
@@ -1895,6 +1921,7 @@ void rollback_disable_snapshot_history() {
     g_rollback_snapshots.reset();
     g_rollback_has_snapshot_frame = false;
     g_rollback_last_snapshot_frame = 0;
+    g_rollback_last_restore_attempt_head = UINT64_MAX;
 }
 
 bool rollback_snapshot_window(std::uint64_t &oldest_frame, std::uint64_t &newest_frame) {
