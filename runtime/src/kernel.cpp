@@ -705,6 +705,7 @@ bool must_unwind() {
 }
 
 bool in_handler() { return g_in_handler; }
+bool state_safe() { return !g_in_handler && g_guest_calls.empty(); }
 bool interruptible() { return interrupts_enabled() && !g_in_handler; }
 int current_thread() { return g_current; }
 

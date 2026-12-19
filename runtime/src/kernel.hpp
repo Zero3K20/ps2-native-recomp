@@ -26,6 +26,7 @@ void handle_syscall(Cpu &c, std::uint32_t pc);
 void service(Cpu &c);
 bool must_unwind();
 bool in_handler();
+bool state_safe();
 bool interruptible();
 // Runs the handlers of every pending, enabled interrupt now, nested like those a system call runs (the caller's registers are kept).
 // EI, MTC0 to Status and a program's D_STAT acknowledge (hw.cpp) use it; it does nothing inside a handler or with interrupts off.

@@ -5,7 +5,9 @@
 #include "gs/gs.hpp"
 #include "gs/queue.hpp"
 #include "hw.hpp"
+#ifdef PS2_GPU
 #include "gs/gpu/hwdraw.hpp"
+#endif
 #include "interp.hpp"
 #include "iop/iop.hpp"
 #include "iop/sif.hpp"
@@ -45,6 +47,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <iterator>
+#include <memory>
 #include <mutex>
 #include <stdexcept>
 #ifndef __EMSCRIPTEN__
@@ -118,8 +121,11 @@ std::uint64_t g_slices = 0;  // slices begun (slice_number)
 std::int64_t g_ee_speed = 100;
 std::vector<Event> g_events;
 std::atomic<bool> g_halted{false};  // set by the window thread when it is closed, read by the emulation thread (and the vector unit loops)
+std::atomic<bool> g_rollback_replay{false};
+std::atomic<bool> g_rollback_session{false};
 std::string g_halt_reason;
 std::uint64_t g_frames = 0;
+std::atomic<std::uint64_t> g_rollback_frame{0};
 std::uint64_t g_iop_synced = 0;
 bool g_state_request = false;
 bool g_file_state_request = false;  // the request is for --save-state, not (only) for a key
@@ -128,6 +134,10 @@ std::atomic<int> g_state_operation{0};
 std::mutex g_state_mutex;
 std::string g_state_path;
 void (*g_state_complete)(bool, bool) = nullptr;
+RollbackSnapshot *g_rollback_snapshot = nullptr;
+void (*g_rollback_complete)(bool) = nullptr;
+std::atomic<std::uint64_t> g_rollback_target_frame{0};
+std::function<void()> g_rollback_audio_flush;
 
 std::atomic<std::uint32_t> g_video_options{0};
 std::atomic<std::uint32_t> g_video_scale{1};
@@ -148,6 +158,13 @@ void run_due_events() {
         g_events.erase(it);
         action();
     }
+}
+
+bool state_operation_ready(int operation) {
+    if (!operation || !kernel::state_safe()) return false;
+    if (operation != 3) return true;
+    const std::uint64_t target = g_rollback_target_frame.load(std::memory_order_acquire);
+    return target && g_frames >= target;
 }
 
 void refill(Cpu &c) {
@@ -220,6 +237,16 @@ void apply_presses() {
 std::mutex g_pad_lock;
 PadSample g_pad_in[kPads];
 unsigned g_pad_dirty = 0;  // ports whose state the host changed since the last frame
+std::mutex g_rollback_input_lock;
+std::unique_ptr<rollback::InputHistory<PadSample>> g_rollback_inputs;
+std::uint64_t g_rollback_network_session = 0;
+rollback::ReplayRange g_rollback_replay_range;
+std::mutex g_rollback_snapshots_lock;
+std::unique_ptr<rollback::SnapshotRing> g_rollback_snapshots;
+std::uint64_t g_rollback_last_snapshot_frame = 0;
+bool g_rollback_has_snapshot_frame = false;
+RollbackSnapshot g_rollback_automatic_restore;
+std::uint64_t g_rollback_last_restore_attempt_head = UINT64_MAX;
 
 void pad_init() {
     static const bool once = [] {
@@ -240,6 +267,19 @@ void latch_pads() {
         g_pad_dirty = 0;
     }
     quick::pads_hook(pads, apply);
+    {
+        std::lock_guard<std::mutex> hold(g_rollback_input_lock);
+        if (g_rollback_inputs) {
+            if (!rollback_replaying()) g_rollback_inputs->set_local(g_frames, pads[0]);
+            PadSample local, remote;
+            if (g_rollback_inputs->inputs_for_simulation(g_frames, local, remote)) {
+                pads[0] = local;
+                pads[1] = remote;
+                apply |= 3u;
+            }
+        }
+    }
+    if (g_rollback_replay_range.finish_frame(g_frames)) set_rollback_replaying(false);
     for (int p = 0; p < pad_count(); ++p) {
         if (!(apply & (1u << p))) continue;
         iop::sio2::set_buttons(p, pads[p].buttons);
@@ -379,6 +419,10 @@ void path1_vblank_hand_on();
 
 void vblank() {
     ++g_frames;
+    g_rollback_frame.store(g_frames, std::memory_order_release);
+    if (g_state_operation.load(std::memory_order_acquire) == 3 &&
+        g_rollback_target_frame.load(std::memory_order_relaxed) == 0)
+        g_rollback_target_frame.store(g_frames, std::memory_order_release);
     crash::test_poll(crash::Thread::Game);
     // Offline EE cache preparation: capture only explicitly requested frames.
     // Disabled for normal runs; the filenames retain the frame and address so
@@ -562,7 +606,8 @@ std::uint64_t scheduled_at(int event) {
 bool preempt(Cpu &c) {
     run_due_events();
     refill(c);
-    return g_halted || g_state_request || g_state_operation.load(std::memory_order_relaxed) || kernel::must_unwind();
+    return g_halted || g_state_request ||
+           state_operation_ready(g_state_operation.load(std::memory_order_relaxed)) || kernel::must_unwind();
 }
 
 void halt(const std::string &reason) {
@@ -585,6 +630,26 @@ bool request_state_operation(bool loading, const char *path, void (*complete)(bo
     g_state_operation.store(loading ? 2 : 1, std::memory_order_release);
     return true;
 }
+
+bool request_rollback_snapshot(bool restore, RollbackSnapshot *snapshot, void (*complete)(bool)) {
+    if (!snapshot || !complete) return false;
+    std::lock_guard<std::mutex> lock(g_state_mutex);
+    if (g_state_operation.load(std::memory_order_acquire)) return false;
+    g_rollback_snapshot = snapshot;
+    g_rollback_complete = complete;
+    g_rollback_target_frame.store(0, std::memory_order_relaxed);
+    g_state_operation.store(restore ? 4 : 3, std::memory_order_release);
+    return true;
+}
+
+void set_rollback_replaying(bool replaying) {
+    const bool was_replaying = g_rollback_replay.exchange(replaying, std::memory_order_acq_rel);
+    if (replaying && !was_replaying && g_rollback_audio_flush) g_rollback_audio_flush();
+}
+bool rollback_replaying() { return g_rollback_replay.load(std::memory_order_acquire); }
+void set_rollback_session_active(bool active) { g_rollback_session.store(active, std::memory_order_release); }
+bool rollback_session_active() { return g_rollback_session.load(std::memory_order_acquire); }
+void set_rollback_audio_flush(std::function<void()> flush) { g_rollback_audio_flush = std::move(flush); }
 
 void set_video_options(std::uint32_t options) { g_video_options.store(options, std::memory_order_relaxed); }
 std::uint32_t video_options() { return g_video_options.load(std::memory_order_relaxed); }
@@ -676,6 +741,7 @@ void machine_state(state::Stream &s) {
     s.pod(g_base);
     s.pod(g_given);
     s.pod(g_frames);
+    if (s.loading()) g_rollback_frame.store(g_frames, std::memory_order_release);
     s.pod(g_iop_synced);
     const bool forced_rate = g_options.rate_forced, forced_pal = g_options.pal;
     s.pod(g_options.pal);
@@ -701,6 +767,109 @@ void machine_state(state::Stream &s) {
     iop::state(s);
     sif::state(s);
     s.tag("end");
+}
+
+constexpr std::size_t kRollbackImageHeaderSize = 24;
+constexpr std::uint8_t kRollbackImageHasCard = 1;
+
+void append_u64(std::vector<std::uint8_t> &bytes, std::size_t offset, std::uint64_t value) {
+    for (unsigned i = 0; i < 8; ++i) bytes[offset + i] = static_cast<std::uint8_t>(value >> (i * 8));
+}
+
+std::uint64_t read_u64(const std::uint8_t *bytes) {
+    std::uint64_t value = 0;
+    for (unsigned i = 0; i < 8; ++i) value |= static_cast<std::uint64_t>(bytes[i]) << (i * 8);
+    return value;
+}
+
+std::vector<std::uint8_t> rollback_image(const RollbackSnapshot &snapshot) {
+    if (snapshot.machine.empty() || (snapshot.has_memory_card && snapshot.memory_card.empty())) return {};
+    std::vector<std::uint8_t> bytes(kRollbackImageHeaderSize + snapshot.machine.size() + snapshot.memory_card.size());
+    bytes[0] = 'R';
+    bytes[1] = 'B';
+    bytes[2] = 'S';
+    bytes[3] = '1';
+    bytes[4] = 1;
+    bytes[5] = snapshot.has_memory_card ? kRollbackImageHasCard : 0;
+    append_u64(bytes, 8, snapshot.machine.size());
+    append_u64(bytes, 16, snapshot.memory_card.size());
+    std::copy(snapshot.machine.begin(), snapshot.machine.end(), bytes.begin() + kRollbackImageHeaderSize);
+    std::copy(snapshot.memory_card.begin(), snapshot.memory_card.end(),
+              bytes.begin() + kRollbackImageHeaderSize + snapshot.machine.size());
+    return bytes;
+}
+
+bool rollback_snapshot_from_image(std::span<const std::uint8_t> bytes, std::uint64_t frame, RollbackSnapshot &snapshot) {
+    if (bytes.size() < kRollbackImageHeaderSize || bytes[0] != 'R' || bytes[1] != 'B' || bytes[2] != 'S' ||
+        bytes[3] != '1' || bytes[4] != 1 || (bytes[5] & ~kRollbackImageHasCard) || bytes[6] || bytes[7])
+        return false;
+    const std::uint64_t machine_size = read_u64(bytes.data() + 8);
+    const std::uint64_t card_size = read_u64(bytes.data() + 16);
+    if (!machine_size || machine_size > bytes.size() - kRollbackImageHeaderSize ||
+        card_size != bytes.size() - kRollbackImageHeaderSize - machine_size ||
+        (!!(bytes[5] & kRollbackImageHasCard) != (card_size != 0)))
+        return false;
+    RollbackSnapshot decoded;
+    decoded.frame = frame;
+    decoded.machine.assign(bytes.begin() + kRollbackImageHeaderSize,
+                           bytes.begin() + kRollbackImageHeaderSize + machine_size);
+    decoded.has_memory_card = (bytes[5] & kRollbackImageHasCard) != 0;
+    if (decoded.has_memory_card)
+        decoded.memory_card.assign(bytes.end() - static_cast<std::ptrdiff_t>(card_size), bytes.end());
+    snapshot = std::move(decoded);
+    return true;
+}
+
+void capture_rollback_snapshot_if_needed() {
+    if (!rollback_session_active() || !kernel::state_safe()) return;
+    {
+        std::lock_guard<std::mutex> hold(g_rollback_snapshots_lock);
+        if (!g_rollback_snapshots || (g_rollback_has_snapshot_frame && g_rollback_last_snapshot_frame == g_frames)) return;
+    }
+
+    RollbackSnapshot snapshot;
+    try {
+        state::Writer writer;
+        machine_state(writer);
+        snapshot.machine = std::move(writer.out);
+        snapshot.frame = g_frames;
+        snapshot.has_memory_card = iop::sio2::card_image(snapshot.memory_card, true);
+        if (!snapshot.has_memory_card) snapshot.memory_card.clear();
+        const auto image = rollback_image(snapshot);
+        std::lock_guard<std::mutex> hold(g_rollback_snapshots_lock);
+        if (g_rollback_snapshots) {
+            if (!g_rollback_snapshots->capture(snapshot.frame, image))
+                std::fprintf(stderr, "[rollback] snapshot frame %llu could not be retained\n",
+                             static_cast<unsigned long long>(snapshot.frame));
+            g_rollback_last_snapshot_frame = snapshot.frame;
+            g_rollback_has_snapshot_frame = true;
+        }
+    } catch (const std::exception &e) {
+        std::fprintf(stderr, "[rollback] snapshot frame %llu failed: %s\n",
+                     static_cast<unsigned long long>(g_frames), e.what());
+    }
+}
+
+void schedule_pending_rollback_restore() {
+    if (!rollback_session_active() || rollback_replaying() ||
+        g_state_operation.load(std::memory_order_acquire) != 0)
+        return;
+    const std::uint64_t head = g_rollback_frame.load(std::memory_order_acquire);
+    if (g_rollback_last_restore_attempt_head == head) return;
+
+    std::optional<std::uint64_t> corrected_frame;
+    {
+        std::lock_guard<std::mutex> hold(g_rollback_input_lock);
+        if (g_rollback_inputs) corrected_frame = g_rollback_inputs->pending_rollback_frame();
+    }
+    if (!corrected_frame) return;
+
+    g_rollback_last_restore_attempt_head = head;
+    if (rollback_request_restore_for_input(*corrected_frame, &g_rollback_automatic_restore,
+                                           [](bool) {})) {
+        std::lock_guard<std::mutex> hold(g_rollback_input_lock);
+        if (g_rollback_inputs) g_rollback_inputs->acknowledge_rollback_frame(*corrected_frame);
+    }
 }
 
 }
@@ -1263,18 +1432,84 @@ int run() {
     if (!g_resumed) set_budget(c, kMaxSlice);
     while (!g_halted) {
         core_sample(Who::Emulation);
-        if (const int operation = g_state_operation.load(std::memory_order_acquire)) {
+        if (const int operation = g_state_operation.load(std::memory_order_acquire);
+            state_operation_ready(operation)) {
             // Request fields stay immutable until completion; never serialize
             // from the browser thread while the emulated CPUs are running.
-            const bool loading = operation == 2;
-            const bool success = loading ? load_state(g_state_path) : save_state(g_state_path);
+            bool success = false;
+            const bool rollback_operation = operation == 3 || operation == 4;
+            const bool loading = operation == 2 || operation == 4;
+            if (rollback_operation) {
+                RollbackSnapshot *snapshot = g_rollback_snapshot;
+                try {
+                    if (operation == 3) {
+                        state::Writer writer;
+                        machine_state(writer);
+                        snapshot->machine = std::move(writer.out);
+                        snapshot->frame = g_frames;
+                        snapshot->has_memory_card = iop::sio2::card_image(snapshot->memory_card, true);
+                        if (!snapshot->has_memory_card) snapshot->memory_card.clear();
+                        success = true;
+                    } else if (snapshot && !snapshot->machine.empty()) {
+                        const std::uint64_t previous_head = g_frames;
+                        set_rollback_replaying(true);
+                        success = load_state(snapshot->machine.data(), snapshot->machine.size());
+                        if (success && snapshot->has_memory_card)
+                            success = iop::sio2::restore_card_image(snapshot->memory_card);
+                        if (success && rollback_session_active()) {
+                            bool have_input_history = false;
+                            {
+                                std::lock_guard<std::mutex> hold(g_rollback_input_lock);
+                                if (g_rollback_inputs && snapshot->frame != UINT64_MAX) {
+                                    g_rollback_inputs->rewind_from(snapshot->frame + 1);
+                                    have_input_history = true;
+                                }
+                            }
+                            {
+                                std::lock_guard<std::mutex> hold(g_rollback_snapshots_lock);
+                                if (g_rollback_snapshots) {
+                                    g_rollback_snapshots->discard_after(snapshot->frame);
+                                    g_rollback_last_snapshot_frame = snapshot->frame;
+                                    g_rollback_has_snapshot_frame = true;
+                                }
+                            }
+                            if (!have_input_history || !g_rollback_replay_range.begin(snapshot->frame, previous_head)) {
+                                g_rollback_replay_range.cancel();
+                                set_rollback_replaying(false);
+                            }
+                        }
+                        if (!success) {
+                            g_rollback_replay_range.cancel();
+                            set_rollback_replaying(false);
+                        }
+                    }
+                } catch (const std::exception &e) {
+                    std::fprintf(stderr, "[rollback] state operation failed: %s\n", e.what());
+                }
+                if (operation == 4 && !success) {
+                    g_rollback_replay_range.cancel();
+                    set_rollback_replaying(false);
+                    halt("Rollback state could not be restored safely.");
+                }
+            } else {
+                success = loading ? load_state(g_state_path) : save_state(g_state_path);
+            }
             const auto complete = g_state_complete;
+            const auto rollback_complete = g_rollback_complete;
+            g_rollback_snapshot = nullptr;
+            g_rollback_complete = nullptr;
             g_state_operation.store(0, std::memory_order_release);
-            if (complete) complete(loading, success);
+            if (rollback_operation) {
+                if (rollback_complete) rollback_complete(success);
+            } else if (complete) {
+                complete(loading, success);
+            }
             // A malformed state may have partially replaced machine memory.
-            if (loading && !success) halt("Quick load failed. Reload the player to continue safely.");
+            if (!rollback_operation && loading && !success) halt("Quick load failed. Reload the player to continue safely.");
             if (g_halted) break;
         }
+        capture_rollback_snapshot_if_needed();
+        schedule_pending_rollback_restore();
         if (g_state_request) {
             g_state_request = false;
             if (g_file_state_request) {
@@ -1295,7 +1530,8 @@ int run() {
         for (;;) {
             dispatch(c, 0, 0);
             if ((c.pc & kUnwind) || c.budget <= 0 || c.pc == kIdle || c.pc == kHandlerReturn ||
-                g_halted || g_state_request || g_state_operation.load(std::memory_order_relaxed) || kernel::must_unwind())
+                g_halted || g_state_request ||
+                state_operation_ready(g_state_operation.load(std::memory_order_relaxed)) || kernel::must_unwind())
                 break;
         }
     }
@@ -1344,7 +1580,9 @@ bool present_frame() { return gs::present(); }
 void read_switches() {
     kernel::g_trace_irq = std::getenv("PS2_TRACE_INTC") != nullptr;  // PS2_TRACE_INTC=1: the interrupt trace
     read_dispatch_switches();                                          // PS2_INTERP_RANGE
+#ifdef PS2_GPU
     gs::gpu::hw::read_switches();                                      // PS2_GPU_HW_MEMLOG
+#endif
     iop::sio2::read_switches();                                        // PS2_MULTITAP
 }
 void init_graphics() { gs::init(); }
@@ -1440,6 +1678,7 @@ Rendered render_pending(bool surface, const std::function<void(const std::uint32
     core_sample(Who::Render);
     crash::test_poll(crash::Thread::Gpu);
     return gs::render_pending([&](const gs::DisplayRegs &regs) {
+        if (rollback_replaying()) return;
         quick::on_present(regs);  // the picture for an F9 report is taken here, on the thread that may read the GPU
         if (before_present) before_present();
         if (surface) {
@@ -1610,6 +1849,243 @@ void set_pad_connected(int pad, bool connected) {
 // For tests without a running emulation (host/pad_test.cpp): take over the host's pad state now, as the next frame boundary would.
 void latch_pads_now() { latch_pads(); }
 std::uint16_t pad_rumble(int pad) { return iop::sio2::rumble(pad); }
+
+namespace {
+
+PadSample to_pad_sample(const RollbackInput &input) {
+    PadSample pad;
+    pad.buttons = input.buttons;
+    std::memcpy(pad.axes, input.axes, sizeof pad.axes);
+    pad.l2 = input.l2;
+    pad.r2 = input.r2;
+    pad.connected = input.connected;
+    return pad;
+}
+
+RollbackInput from_pad_sample(const PadSample &pad) {
+    RollbackInput input;
+    input.buttons = pad.buttons;
+    std::memcpy(input.axes, pad.axes, sizeof input.axes);
+    input.l2 = pad.l2;
+    input.r2 = pad.r2;
+    input.connected = pad.connected;
+    return input;
+}
+
+}
+
+bool rollback_enable_input_history(std::size_t frame_limit) {
+    if (!frame_limit) return false;
+    auto history = std::make_unique<rollback::InputHistory<PadSample>>(frame_limit);
+    PadSample neutral;
+    neutral.connected = true;
+    history->set_prediction_seed(neutral);
+    history->set_frame_anchor(g_rollback_frame.load(std::memory_order_acquire));
+    {
+        std::lock_guard<std::mutex> hold(g_rollback_input_lock);
+        g_rollback_inputs = std::move(history);
+        g_rollback_network_session = 0;
+    }
+    set_rollback_session_active(true);
+    return true;
+}
+
+void rollback_disable_input_history() {
+    {
+        std::lock_guard<std::mutex> hold(g_rollback_input_lock);
+        g_rollback_inputs.reset();
+        g_rollback_network_session = 0;
+    }
+    {
+        std::lock_guard<std::mutex> hold(g_pad_lock);
+        g_pad_dirty |= 1u << 1;
+    }
+    rollback_disable_snapshot_history();
+    set_rollback_session_active(false);
+    set_rollback_replaying(false);
+}
+
+bool rollback_enable_snapshot_history(std::size_t byte_limit, std::size_t frame_limit) {
+    if (!byte_limit || !frame_limit || !rollback_session_active()) return false;
+    auto history = std::make_unique<rollback::SnapshotRing>(byte_limit, frame_limit);
+    std::lock_guard<std::mutex> hold(g_rollback_snapshots_lock);
+    g_rollback_snapshots = std::move(history);
+    g_rollback_has_snapshot_frame = false;
+    g_rollback_last_snapshot_frame = 0;
+    g_rollback_last_restore_attempt_head = UINT64_MAX;
+    return true;
+}
+
+void rollback_disable_snapshot_history() {
+    std::lock_guard<std::mutex> hold(g_rollback_snapshots_lock);
+    g_rollback_snapshots.reset();
+    g_rollback_has_snapshot_frame = false;
+    g_rollback_last_snapshot_frame = 0;
+    g_rollback_last_restore_attempt_head = UINT64_MAX;
+}
+
+bool rollback_snapshot_window(std::uint64_t &oldest_frame, std::uint64_t &newest_frame) {
+    std::lock_guard<std::mutex> hold(g_rollback_snapshots_lock);
+    if (!g_rollback_snapshots || !g_rollback_snapshots->size()) return false;
+    oldest_frame = g_rollback_snapshots->oldest_frame();
+    newest_frame = g_rollback_snapshots->newest_frame();
+    return true;
+}
+
+bool rollback_snapshot_hash(std::uint64_t frame, std::uint64_t &hash) {
+    std::lock_guard<std::mutex> hold(g_rollback_snapshots_lock);
+    return g_rollback_snapshots && g_rollback_snapshots->hash(frame, hash);
+}
+
+bool rollback_compare_snapshot_hash(std::uint64_t frame, std::uint64_t remote_hash, bool &matches) {
+    std::uint64_t local_hash = 0;
+    if (!rollback_snapshot_hash(frame, local_hash)) return false;
+    matches = local_hash == remote_hash;
+    return true;
+}
+
+bool rollback_make_state_hash_packet(std::uint64_t frame, std::vector<std::uint8_t> &bytes) {
+    std::array<std::uint8_t, rollback::kStateHashPacketSize> encoded{};
+    {
+        std::scoped_lock hold(g_rollback_input_lock, g_rollback_snapshots_lock);
+        std::uint64_t hash = 0;
+        if (!g_rollback_inputs || !g_rollback_network_session || !g_rollback_snapshots ||
+            !g_rollback_snapshots->hash(frame, hash))
+            return false;
+        encoded = rollback::encode_state_hash_packet({g_rollback_network_session, frame, hash});
+    }
+    bytes.assign(encoded.begin(), encoded.end());
+    return true;
+}
+
+bool rollback_receive_state_hash_packet(std::span<const std::uint8_t> bytes, bool &matches) {
+    rollback::StateHashPacket packet;
+    if (!rollback::decode_state_hash_packet(bytes, packet)) return false;
+    {
+        std::scoped_lock hold(g_rollback_input_lock, g_rollback_snapshots_lock);
+        std::uint64_t local_hash = 0;
+        if (!g_rollback_inputs || !g_rollback_network_session || packet.session != g_rollback_network_session ||
+            !g_rollback_snapshots || !g_rollback_snapshots->hash(packet.frame, local_hash))
+            return false;
+        matches = local_hash == packet.hash;
+    }
+    return true;
+}
+
+bool rollback_request_restore_for_input(std::uint64_t input_frame, RollbackSnapshot *storage, void (*complete)(bool)) {
+    if (!input_frame || !storage || !complete) return false;
+    std::vector<std::uint8_t> image;
+    std::uint64_t snapshot_frame = 0;
+    const std::uint64_t current_frame = g_rollback_frame.load(std::memory_order_acquire);
+    if (input_frame > current_frame) return false;
+    {
+        std::lock_guard<std::mutex> hold(g_rollback_snapshots_lock);
+        if (!g_rollback_snapshots ||
+            !g_rollback_snapshots->restore_at_or_before(input_frame - 1, snapshot_frame, image))
+            return false;
+    }
+    if (snapshot_frame >= input_frame) return false;
+    if (snapshot_frame < current_frame) {
+        std::lock_guard<std::mutex> hold(g_rollback_input_lock);
+        if (!g_rollback_inputs || snapshot_frame == UINT64_MAX ||
+            !g_rollback_inputs->has_local_range(snapshot_frame + 1, current_frame))
+            return false;
+    }
+    if (!rollback_snapshot_from_image(image, snapshot_frame, *storage)) return false;
+    return request_rollback_snapshot(true, storage, complete);
+}
+
+bool rollback_submit_remote_input(std::uint64_t frame, const RollbackInput &input) {
+    std::lock_guard<std::mutex> hold(g_rollback_input_lock);
+    return g_rollback_inputs && g_rollback_inputs->receive_remote(frame, to_pad_sample(input));
+}
+
+bool rollback_set_network_session(std::uint64_t session_id) {
+    if (!session_id) return false;
+    std::lock_guard<std::mutex> hold(g_rollback_input_lock);
+    if (!g_rollback_inputs) return false;
+    g_rollback_network_session = session_id;
+    return true;
+}
+
+bool rollback_receive_remote_packet(std::span<const std::uint8_t> bytes) {
+    rollback::InputPacket packet;
+    if (!rollback::decode_input_packet(bytes, packet)) return false;
+    std::lock_guard<std::mutex> hold(g_rollback_input_lock);
+    if (!g_rollback_inputs || !g_rollback_network_session || packet.session != g_rollback_network_session) return false;
+    RollbackInput input;
+    input.buttons = packet.input.buttons;
+    std::memcpy(input.axes, packet.input.axes.data(), sizeof input.axes);
+    input.l2 = packet.input.l2;
+    input.r2 = packet.input.r2;
+    input.connected = packet.input.connected;
+    return g_rollback_inputs->receive_remote(packet.frame, to_pad_sample(input));
+}
+
+bool rollback_receive_remote_batch(std::span<const std::uint8_t> bytes) {
+    std::vector<rollback::InputPacket> packets;
+    if (!rollback::decode_input_batch(bytes, packets)) return false;
+    std::lock_guard<std::mutex> hold(g_rollback_input_lock);
+    if (!g_rollback_inputs || !g_rollback_network_session || packets.front().session != g_rollback_network_session) return false;
+    std::vector<rollback::InputHistory<PadSample>::RemoteFrame> inputs;
+    inputs.reserve(packets.size());
+    for (const rollback::InputPacket &packet : packets) {
+        if (packet.session != g_rollback_network_session) return false;
+        RollbackInput input;
+        input.buttons = packet.input.buttons;
+        std::memcpy(input.axes, packet.input.axes.data(), sizeof input.axes);
+        input.l2 = packet.input.l2;
+        input.r2 = packet.input.r2;
+        input.connected = packet.input.connected;
+        inputs.push_back({packet.frame, to_pad_sample(input)});
+    }
+    return g_rollback_inputs->receive_remote_batch(inputs);
+}
+
+bool rollback_make_local_input_batch(std::uint64_t newest_frame, std::size_t count, std::vector<std::uint8_t> &bytes) {
+    std::lock_guard<std::mutex> hold(g_rollback_input_lock);
+    if (!g_rollback_inputs || !g_rollback_network_session) return false;
+    std::vector<rollback::InputHistory<PadSample>::RemoteFrame> local_inputs;
+    if (!g_rollback_inputs->local_inputs_for_batch(newest_frame, count, local_inputs)) return false;
+    std::vector<rollback::InputPacket> packets;
+    packets.reserve(local_inputs.size());
+    for (const auto &frame : local_inputs) {
+        const RollbackInput input = from_pad_sample(frame.input);
+        rollback::InputPacket packet;
+        packet.session = g_rollback_network_session;
+        packet.frame = frame.frame;
+        packet.input.buttons = input.buttons;
+        std::memcpy(packet.input.axes.data(), input.axes, sizeof input.axes);
+        packet.input.l2 = input.l2;
+        packet.input.r2 = input.r2;
+        packet.input.connected = input.connected;
+        packets.push_back(packet);
+    }
+    auto encoded = rollback::encode_input_batch(g_rollback_network_session, packets);
+    if (encoded.empty()) return false;
+    bytes = std::move(encoded);
+    return true;
+}
+
+bool rollback_take_requested_frame(std::uint64_t &frame) {
+    std::lock_guard<std::mutex> hold(g_rollback_input_lock);
+    if (!g_rollback_inputs) return false;
+    const auto requested = g_rollback_inputs->take_rollback_frame();
+    if (!requested) return false;
+    frame = *requested;
+    return true;
+}
+
+bool rollback_inputs_for_frame(std::uint64_t frame, RollbackInput &local, RollbackInput &remote) {
+    std::lock_guard<std::mutex> hold(g_rollback_input_lock);
+    if (!g_rollback_inputs) return false;
+    PadSample local_sample, remote_sample;
+    if (!g_rollback_inputs->inputs_for_frame(frame, local_sample, remote_sample)) return false;
+    local = from_pad_sample(local_sample);
+    remote = from_pad_sample(remote_sample);
+    return true;
+}
+
 void set_audio_sink(std::function<void(const std::int16_t *, std::size_t)> sink) { iop::spu2::set_sink(std::move(sink)); }
 
 

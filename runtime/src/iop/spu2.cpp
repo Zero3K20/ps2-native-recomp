@@ -5,6 +5,7 @@
 #include "kernel.hpp"
 #include "../load_stats.hpp"
 #include "ps2/os.hpp"
+#include "ps2/system.hpp"
 
 #include "ps2/state.hpp"
 
@@ -783,9 +784,11 @@ void tick() {
                      static_cast<double>(phases[1]) / ticks, static_cast<double>(phases[2]) / ticks, static_cast<double>(phases[3]) / ticks, static_cast<double>(phases[4]) / ticks);
     if (!g_first_tick) g_first_tick = kernel::now();
     g_last_tick = kernel::now();
-    g_chip_wav.write(out, kBatch);
-    g_out_wav.write(out, kBatch);
-    if (g_sink) g_sink(out, kBatch);
+    if (!ps2::rollback_replaying()) {
+        g_chip_wav.write(out, kBatch);
+        g_out_wav.write(out, kBatch);
+        if (g_sink) g_sink(out, kBatch);
+    }
     feed_input(0);
     feed_input(1);
     g_next_tick += kBatch * kCyclesPerSample;

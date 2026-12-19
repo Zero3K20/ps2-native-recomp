@@ -1,8 +1,10 @@
 #pragma once
 
 #include "cpu.hpp"
+#include "rollback.hpp"
 
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <string>
 #include <span>
@@ -149,6 +151,59 @@ void halt(const std::string &reason);
 bool save_state(const std::string &path);
 bool load_state(const std::string &path);
 bool load_state(const std::uint8_t *data, std::size_t size);
+struct RollbackSnapshot {
+    std::uint64_t frame = 0;
+    std::vector<std::uint8_t> machine;
+    std::vector<std::uint8_t> memory_card;
+    bool has_memory_card = false;
+};
+// Requests a complete in-memory snapshot or restore. Capture waits for the next frame boundary and a state-safe point; restore
+// runs at the next state-safe point. `snapshot` must remain alive until `complete` is called. Restore also restores the memory card
+// and reapplies patches. During an active rollback session it replays stored inputs through the pre-restore frame automatically.
+bool request_rollback_snapshot(bool restore, RollbackSnapshot *snapshot, void (*complete)(bool));
+struct RollbackInput {
+    std::uint16_t buttons = 0;
+    std::uint8_t axes[4] = {0x80, 0x80, 0x80, 0x80};
+    std::uint8_t l2 = 0xFF, r2 = 0xFF;
+    bool connected = true;
+    bool operator==(const RollbackInput &other) const {
+        return buttons == other.buttons && std::memcmp(axes, other.axes, sizeof axes) == 0 &&
+               l2 == other.l2 && r2 == other.r2 && connected == other.connected;
+    }
+};
+// Enables frame-indexed local pad 1 / remote pad 2 prediction. Frame N is the input consumed at the latch after g_frames becomes N.
+// Remote inputs may arrive from any thread and are tagged with that emulation frame number. Inputs older than the retained window
+// are rejected.
+bool rollback_enable_input_history(std::size_t frame_limit);
+void rollback_disable_input_history();
+// Opt-in automatic frame-boundary snapshot history. `byte_limit` bounds the
+// retained serialized machine/card images; capture still serializes the machine at each safe frame point.
+bool rollback_enable_snapshot_history(std::size_t byte_limit, std::size_t frame_limit);
+void rollback_disable_snapshot_history();
+bool rollback_snapshot_window(std::uint64_t &oldest_frame, std::uint64_t &newest_frame);
+// FNV-1a state digest for desync diagnostics; it is not an authentication mechanism.
+bool rollback_snapshot_hash(std::uint64_t frame, std::uint64_t &hash);
+bool rollback_compare_snapshot_hash(std::uint64_t frame, std::uint64_t remote_hash, bool &matches);
+bool rollback_make_state_hash_packet(std::uint64_t frame, std::vector<std::uint8_t> &packet);
+bool rollback_receive_state_hash_packet(std::span<const std::uint8_t> packet, bool &matches);
+// Restores the newest retained snapshot strictly before a nonzero corrected input frame, then replays through the previous head.
+bool rollback_request_restore_for_input(std::uint64_t input_frame, RollbackSnapshot *storage, void (*complete)(bool));
+bool rollback_submit_remote_input(std::uint64_t frame, const RollbackInput &input);
+bool rollback_set_network_session(std::uint64_t session_id);
+bool rollback_receive_remote_packet(std::span<const std::uint8_t> packet);
+bool rollback_receive_remote_batch(std::span<const std::uint8_t> packet);
+bool rollback_make_local_input_batch(std::uint64_t newest_frame, std::size_t count, std::vector<std::uint8_t> &packet);
+bool rollback_take_requested_frame(std::uint64_t &frame);
+// Returns the stored local input and received-or-predicted remote input for a frame, for a caller replaying that frame.
+bool rollback_inputs_for_frame(std::uint64_t frame, RollbackInput &local, RollbackInput &remote);
+// Side-effect policy for deterministic resimulation: suppress host audio, presentation, and memory-card disk commits.
+void set_rollback_replaying(bool replaying);
+bool rollback_replaying();
+// Keep memory-card changes in the emulated image for the session; turn off before committing its final image to disk.
+void set_rollback_session_active(bool active);
+bool rollback_session_active();
+// The host installs this once its audio queue exists; entering replay flushes already queued samples from the abandoned timeline.
+void set_rollback_audio_flush(std::function<void()> flush);
 bool halted();
 const std::string &halt_reason();
 std::uint64_t frame_count();
