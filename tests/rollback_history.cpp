@@ -143,6 +143,13 @@ int main() {
     const std::array<ps2::rollback::InputHistory<Input>::RemoteFrame, 2> far_future_batch{{{101, {1}}, {100000, {2}}}};
     ok &= check(!bounded_inputs.receive_remote_batch(far_future_batch) && bounded_inputs.size() == 0,
                 "far-future batch is rejected atomically");
+    ps2::rollback::InputHistory<Input> replay_inputs(4);
+    replay_inputs.set_frame_anchor(10);
+    replay_inputs.set_local(11, {1});
+    replay_inputs.set_local(12, {2});
+    ok &= check(replay_inputs.has_local_range(11, 12), "replay accepts a contiguous recorded local-input range");
+    ok &= check(!replay_inputs.has_local_range(11, 13), "replay rejects local-input ranges with missing frames");
+    ok &= check(!replay_inputs.has_local_range(10, 14), "replay rejects ranges wider than the retained input window");
 
     ps2::rollback::InputHistory<Input> batched_inputs(4);
     batched_inputs.set_local(1, {1});

@@ -181,7 +181,7 @@ void rollback_disable_input_history();
 bool rollback_enable_snapshot_history(std::size_t byte_limit, std::size_t frame_limit);
 void rollback_disable_snapshot_history();
 bool rollback_snapshot_window(std::uint64_t &oldest_frame, std::uint64_t &newest_frame);
-// Restores the newest retained snapshot strictly before the corrected input frame, then replays through the previous head.
+// Restores the newest retained snapshot strictly before a nonzero corrected input frame, then replays through the previous head.
 bool rollback_request_restore_for_input(std::uint64_t input_frame, RollbackSnapshot *storage, void (*complete)(bool));
 bool rollback_submit_remote_input(std::uint64_t frame, const RollbackInput &input);
 bool rollback_set_network_session(std::uint64_t session_id);

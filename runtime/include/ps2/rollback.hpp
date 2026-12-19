@@ -436,6 +436,16 @@ public:
         return true;
     }
 
+    bool has_local_range(std::uint64_t first_frame, std::uint64_t last_frame) const {
+        if (last_frame < first_frame) return true;
+        if (last_frame - first_frame >= frame_limit_) return false;
+        for (std::uint64_t frame = first_frame;; ++frame) {
+            const auto entry = frames_.find(frame);
+            if (entry == frames_.end() || !entry->second.has_local) return false;
+            if (frame == last_frame) return true;
+        }
+    }
+
     std::optional<std::uint64_t> take_rollback_frame() {
         auto frame = rollback_frame_;
         rollback_frame_.reset();

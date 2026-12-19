@@ -819,7 +819,7 @@ bool rollback_snapshot_from_image(std::span<const std::uint8_t> bytes, std::uint
 }
 
 void capture_rollback_snapshot_if_needed() {
-    if (!rollback_session_active() || !kernel::state_safe() || !g_frames) return;
+    if (!rollback_session_active() || !kernel::state_safe()) return;
     {
         std::lock_guard<std::mutex> hold(g_rollback_snapshots_lock);
         if (!g_rollback_snapshots || (g_rollback_has_snapshot_frame && g_rollback_last_snapshot_frame == g_frames)) return;
@@ -1909,10 +1909,19 @@ bool rollback_request_restore_for_input(std::uint64_t input_frame, RollbackSnaps
     if (!input_frame || !storage || !complete) return false;
     std::vector<std::uint8_t> image;
     std::uint64_t snapshot_frame = 0;
+    const std::uint64_t current_frame = g_rollback_frame.load(std::memory_order_acquire);
+    if (input_frame > current_frame) return false;
     {
         std::lock_guard<std::mutex> hold(g_rollback_snapshots_lock);
         if (!g_rollback_snapshots ||
             !g_rollback_snapshots->restore_at_or_before(input_frame - 1, snapshot_frame, image))
+            return false;
+    }
+    if (snapshot_frame >= input_frame) return false;
+    if (snapshot_frame < current_frame) {
+        std::lock_guard<std::mutex> hold(g_rollback_input_lock);
+        if (!g_rollback_inputs || snapshot_frame == UINT64_MAX ||
+            !g_rollback_inputs->has_local_range(snapshot_frame + 1, current_frame))
             return false;
     }
     if (!rollback_snapshot_from_image(image, snapshot_frame, *storage)) return false;

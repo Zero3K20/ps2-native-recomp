@@ -38,7 +38,7 @@ int main() {
                 "snapshot window remains empty until an emulation safe point");
     ps2::RollbackSnapshot restore_storage;
     ok &= check(!ps2::rollback_request_restore_for_input(0, &restore_storage, nullptr),
-                "rollback restore rejects input frame zero without a prior snapshot");
+                "rollback restore rejects missing snapshot history");
     ps2::set_pad_buttons(3);
     ps2::latch_pads_now();
     ps2::RollbackInput local, remote;
