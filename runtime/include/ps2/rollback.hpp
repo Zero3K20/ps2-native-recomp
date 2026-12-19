@@ -233,6 +233,7 @@ public:
         Snapshot next;
         next.frame = frame;
         next.size = image.size();
+        next.hash = state_hash(image);
         next.full = snapshots_.empty() || image.size() != shadow_.size() || captures_since_full_ >= full_interval_ - 1;
         if (next.full) {
             next.data.assign(image.begin(), image.end());
@@ -270,9 +271,9 @@ public:
     }
 
     bool hash(std::uint64_t frame, std::uint64_t &result) const {
-        std::vector<std::uint8_t> image;
-        if (!restore(frame, image)) return false;
-        result = state_hash(image);
+        const auto target = find_frame(frame);
+        if (!target) return false;
+        result = snapshots_[*target].hash;
         return true;
     }
 
@@ -317,6 +318,7 @@ public:
 private:
     struct Snapshot {
         std::uint64_t frame = 0;
+        std::uint64_t hash = 0;
         std::size_t size = 0;
         bool full = false;
         std::vector<std::uint8_t> data;

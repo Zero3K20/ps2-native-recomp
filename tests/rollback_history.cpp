@@ -111,10 +111,14 @@ int main() {
     ok &= check(snapshots.discard_after(12) && snapshots.newest_frame() == 12 && snapshots.restore(12, restored) &&
                     restored == frame12 && !snapshots.restore(13, restored),
                 "discard snapshots from abandoned timeline");
+    ok &= check(snapshots.hash(12, repeated_hash) && repeated_hash == frame_hash,
+                "discarding later snapshots preserves retained frame hashes");
     state = frame12;
     state[30] ^= 0x3C;
     ok &= check(snapshots.capture(13, state) && snapshots.restore(13, restored) && restored == frame13,
                 "capture valid replayed frame after timeline discard");
+    ok &= check(snapshots.hash(13, repeated_hash) && repeated_hash == ps2::rollback::state_hash(frame13),
+                "replayed snapshot receives its own state hash");
     ok &= check(!snapshots.restore(10, restored), "evicted snapshot is unavailable");
     ok &= check(snapshots.bytes_used() <= 512, "snapshot payload respects byte limit");
     ps2::rollback::SnapshotRing too_small(8, 2, 4, 2);
