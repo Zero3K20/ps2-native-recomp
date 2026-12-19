@@ -399,7 +399,7 @@ private:
 
     void apply_remote(std::uint64_t frame, const Input &input) {
         Entry &entry = frames_[frame];
-        if (entry.simulated && entry.predicted_remote != input)
+        if (!entry.has_remote && entry.simulated && entry.predicted_remote != input)
             rollback_frame_ = rollback_frame_ ? std::min(*rollback_frame_, frame) : frame;
         entry.remote = input;
         entry.has_remote = true;

@@ -109,6 +109,14 @@ int main() {
     ok &= check(!inputs.receive_remote(100, {3}), "late input older than the retained window is rejected");
     ok &= check(!inputs.inputs_for_simulation(100, local, remote), "pruned local input cannot be simulated");
 
+    ps2::rollback::InputHistory<Input> retransmitted_inputs(4);
+    retransmitted_inputs.set_local(1, {1});
+    retransmitted_inputs.inputs_for_simulation(1, local, remote);
+    ok &= check(retransmitted_inputs.receive_remote(1, {7}) && retransmitted_inputs.take_rollback_frame() == 1,
+                "first late input requests rollback");
+    ok &= check(retransmitted_inputs.receive_remote(1, {7}) && !retransmitted_inputs.take_rollback_frame(),
+                "identical retransmission does not re-request rollback");
+
     ps2::rollback::InputHistory<Input> bounded_inputs(4);
     bounded_inputs.set_frame_anchor(100);
     bounded_inputs.set_local(100000, {1});
