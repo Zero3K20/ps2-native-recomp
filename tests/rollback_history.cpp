@@ -17,6 +17,28 @@ bool check(bool ok, const char *what) {
 int main() {
     bool ok = true;
 
+    ps2::rollback::InputPacket packet;
+    packet.session = 0x0123456789ABCDEF;
+    packet.frame = 0xFEDCBA9876543210;
+    packet.input.buttons = 0xA55A;
+    packet.input.axes = {0x01, 0x7F, 0x80, 0xFE};
+    packet.input.l2 = 0x12;
+    packet.input.r2 = 0x34;
+    const auto encoded_packet = ps2::rollback::encode_input_packet(packet);
+    ps2::rollback::InputPacket decoded_packet;
+    ok &= check(ps2::rollback::decode_input_packet(encoded_packet, decoded_packet) && decoded_packet == packet,
+                "frame-tagged input packet round-trips");
+    auto malformed_packet = encoded_packet;
+    malformed_packet[4] = 2;
+    ok &= check(!ps2::rollback::decode_input_packet(malformed_packet, decoded_packet) && decoded_packet == packet,
+                "unsupported packet version is rejected without changing output");
+    malformed_packet = encoded_packet;
+    malformed_packet[5] = 0x80;
+    ok &= check(!ps2::rollback::decode_input_packet(malformed_packet, decoded_packet),
+                "unknown input packet flags are rejected");
+    ok &= check(!ps2::rollback::decode_input_packet(std::span(encoded_packet).first(encoded_packet.size() - 1), decoded_packet),
+                "truncated input packet is rejected");
+
     ps2::rollback::SnapshotRing snapshots(512, 3, 8, 3);
     std::vector<std::uint8_t> state(32);
     for (std::size_t i = 0; i < state.size(); ++i) state[i] = static_cast<std::uint8_t>(i);

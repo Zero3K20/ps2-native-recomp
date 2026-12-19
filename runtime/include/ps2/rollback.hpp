@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -13,6 +14,68 @@
 #include <vector>
 
 namespace ps2::rollback {
+
+struct PacketInput {
+    std::uint16_t buttons = 0;
+    std::array<std::uint8_t, 4> axes{0x80, 0x80, 0x80, 0x80};
+    std::uint8_t l2 = 0xFF, r2 = 0xFF;
+    bool connected = true;
+    bool operator==(const PacketInput &) const = default;
+};
+
+struct InputPacket {
+    std::uint64_t session = 0;
+    std::uint64_t frame = 0;
+    PacketInput input;
+    bool operator==(const InputPacket &) const = default;
+};
+
+inline constexpr std::size_t kInputPacketSize = 32;
+
+// Fixed-width little-endian wire format: magic/version/flags/reserved, session,
+// frame, buttons, four axes and two pressure values.
+inline std::array<std::uint8_t, kInputPacketSize> encode_input_packet(const InputPacket &packet) {
+    std::array<std::uint8_t, kInputPacketSize> bytes{};
+    bytes[0] = 'P';
+    bytes[1] = '2';
+    bytes[2] = 'I';
+    bytes[3] = 'N';
+    bytes[4] = 1;
+    bytes[5] = packet.input.connected ? 1 : 0;
+    const auto put_u64 = [&bytes](std::size_t offset, std::uint64_t value) {
+        for (unsigned i = 0; i < 8; ++i) bytes[offset + i] = static_cast<std::uint8_t>(value >> (i * 8));
+    };
+    put_u64(8, packet.session);
+    put_u64(16, packet.frame);
+    bytes[24] = static_cast<std::uint8_t>(packet.input.buttons);
+    bytes[25] = static_cast<std::uint8_t>(packet.input.buttons >> 8);
+    for (std::size_t i = 0; i < packet.input.axes.size(); ++i) bytes[26 + i] = packet.input.axes[i];
+    bytes[30] = packet.input.l2;
+    bytes[31] = packet.input.r2;
+    return bytes;
+}
+
+inline bool decode_input_packet(std::span<const std::uint8_t> bytes, InputPacket &packet) {
+    if (bytes.size() != kInputPacketSize || bytes[0] != 'P' || bytes[1] != '2' || bytes[2] != 'I' ||
+        bytes[3] != 'N' || bytes[4] != 1 || (bytes[5] & 0xFE) != 0 || bytes[6] != 0 || bytes[7] != 0)
+        return false;
+
+    InputPacket decoded;
+    const auto get_u64 = [&bytes](std::size_t offset) {
+        std::uint64_t value = 0;
+        for (unsigned i = 0; i < 8; ++i) value |= static_cast<std::uint64_t>(bytes[offset + i]) << (i * 8);
+        return value;
+    };
+    decoded.session = get_u64(8);
+    decoded.frame = get_u64(16);
+    decoded.input.buttons = static_cast<std::uint16_t>(bytes[24] | (static_cast<std::uint16_t>(bytes[25]) << 8));
+    for (std::size_t i = 0; i < decoded.input.axes.size(); ++i) decoded.input.axes[i] = bytes[26 + i];
+    decoded.input.l2 = bytes[30];
+    decoded.input.r2 = bytes[31];
+    decoded.input.connected = (bytes[5] & 1) != 0;
+    packet = decoded;
+    return true;
+}
 
 // Stores bounded snapshots as periodic full states and page deltas. Capture
 // and restore should run on the emulation thread at the runtime's safe point.
