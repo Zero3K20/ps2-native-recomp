@@ -281,11 +281,21 @@ int main() {
     ok &= check(peer_a_states.hash(1, peer_a_hash) && peer_b_states.hash(1, peer_b_hash) &&
                     peer_a_hash == peer_b_hash,
                 "matching peer states produce matching frame hashes");
+    const auto peer_a_hash_wire = ps2::rollback::encode_state_hash_packet({0x99887766, 1, peer_a_hash});
+    ps2::rollback::StateHashPacket peer_b_hash_packet;
+    ok &= check(ps2::rollback::decode_state_hash_packet(peer_a_hash_wire, peer_b_hash_packet) &&
+                    peer_b_hash_packet.session == 0x99887766 && peer_b_hash_packet.frame == 1 &&
+                    peer_b_hash_packet.hash == peer_b_hash,
+                "peer exchanges and verifies matching state-hash packet");
     peer_a_state[2] ^= 0x80;
     ok &= check(peer_a_states.capture(2, peer_a_state) && peer_b_states.capture(2, peer_b_state) &&
                     peer_a_states.hash(2, peer_a_hash) && peer_b_states.hash(2, peer_b_hash) &&
                     peer_a_hash != peer_b_hash,
                 "peer state divergence is detectable at its frame");
+    const auto divergent_hash_wire = ps2::rollback::encode_state_hash_packet({0x99887766, 2, peer_a_hash});
+    ok &= check(ps2::rollback::decode_state_hash_packet(divergent_hash_wire, peer_b_hash_packet) &&
+                    peer_b_hash_packet.frame == 2 && peer_b_hash_packet.hash != peer_b_hash,
+                "peer hash exchange reports divergence at the matching frame");
     ok &= check(peer_a_states.hash(1, peer_a_hash) && peer_b_states.hash(1, peer_b_hash) &&
                     peer_a_hash == peer_b_hash,
                 "later divergence does not alter earlier frame hashes");
