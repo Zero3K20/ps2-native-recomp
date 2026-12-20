@@ -185,8 +185,17 @@ void renderers() {
             for (std::uint64_t &d : q.d) d = random = random * 6364136223846793005ull + 1442695040888963407ull;
         Data q{{{pixels.size() | (1ull << 15) | (2ull << 58), 0}}};
         q.insert(q.end(), pixels.begin(), pixels.end());
-        across((std::string("upload cut in the middle, ") + name).c_str(), [&] { start_transfer(0x3000, 1, psm, kSide, kSide, false), send(2, q, 0, 48); }, [&](const std::string &title) {
-            send(2, q, 48);
+        across((std::string("upload cut in the middle, ") + name).c_str(), [&] {
+            start_transfer(0x3000, 1, psm, kSide, kSide, false);
+            send(2, q, 0, 48);
+            Data flush;
+            ad(flush, 0x51, 1ull << 32);  // Force a partial GS write flush by changing TRXPOS.
+            ad(flush, 0x51, 0);
+            send(3, packet(flush));
+            send(2, q, 48, 96);
+            send(3, packet(flush));
+        }, [&](const std::string &title) {
+            send(2, q, 96);
             check(title.c_str(), same(pixels, download(0x3000, 1, psm, bits, kSide, kSide, 100000)), "other bytes");
         });
         Data got(pixels.size());

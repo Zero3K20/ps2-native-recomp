@@ -2413,18 +2413,26 @@ void GSState::FlushWrite()
 		const GSLocalMemory::psm_t& psm_s = GSLocalMemory::m_psm[m_tr.m_blit.DPSM];
 		// Convert to nibbles then back to bytes after, in case trbpp is 4.
 		const u32 in_data_pixel_count = (((len * 2) + ((psm_s.trbpp / 4) - 1)) / (psm_s.trbpp / 4));
-		const u32 rect_pixel_count = r.width() * r.height();
+		const int rect_width = r.width();
+		const int rect_pixel_count = rect_width * r.height();
+		const int start_pixel = (m_tr.y - r.y) * rect_width + (m_tr.x - r.x);
 
-		if (rect_pixel_count > in_data_pixel_count)
+		if (rect_width > 0 && start_pixel >= 0 && start_pixel < rect_pixel_count)
 		{
-			const int calculated_height = ((in_data_pixel_count + (r.width() - 1)) / r.width());
-			
-			// Just setting the height should be okay...
-			r.w = std::max(r.y + calculated_height, psm_s.bs.y);
-
-			if (m_draw_transfers.size() > 0 && m_tr.m_blit.DBP == m_draw_transfers.back().blit.DBP)
+			const int pixel_count = std::min<int>(in_data_pixel_count, rect_pixel_count - start_pixel);
+			if (pixel_count > 0)
 			{
-				m_draw_transfers.back().rect = m_draw_transfers.back().rect.runion(r);
+				const int first_row = start_pixel / rect_width;
+				const int last_row = (start_pixel + pixel_count - 1) / rect_width;
+				const int x0 = first_row == last_row ? m_tr.x : m_tr.rect.x;
+				const int x1 = first_row == last_row ? m_tr.x + pixel_count : m_tr.rect.z;
+				r = GSVector4i(x0, m_tr.rect.y + first_row, x1, m_tr.rect.y + last_row + 1);
+				r.w = std::min(m_tr.rect.w, std::max(r.w, r.y + psm_s.bs.y));
+
+				if (m_draw_transfers.size() > 0 && m_tr.m_blit.DBP == m_draw_transfers.back().blit.DBP)
+				{
+					m_draw_transfers.back().rect = m_draw_transfers.back().rect.runion(r);
+				}
 			}
 		}
 	}
