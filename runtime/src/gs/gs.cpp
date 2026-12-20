@@ -1305,6 +1305,21 @@ void write_packed(std::uint32_t reg, const Reg128 &q) {
     packed_one(reg, q);
 }
 
+void write_hwreg_batch(const std::uint64_t *values, std::size_t count) {
+    if (gsseq()) [[unlikely]] {
+        for (std::size_t i = 0; i < count; ++i) {
+            Reg128 q{};
+            q.d[0] = values[i];
+            q.d[1] = 0x54;
+            write_packed_generic(0xE, q);
+        }
+        return;
+    }
+    g_writes[0x54] += count;
+    g_setup_generation += static_cast<std::uint32_t>(count);
+    feed_image(reinterpret_cast<const std::uint8_t *>(values), count * sizeof(*values));
+}
+
 // Fast path for the dominant 3-register PACKED vertex triplet (ST, RGBAQ, XYZF2/XYZ2 -> regs 0x412 / 0x512).
 // Keeps g_state (st, q, rgbaq, queue, count), g_writes, and g_primitives bit-identical to running packed_one() on
 // each qword, while eliminating per-qword register decode, switch dispatch, wrap checks, rgbaq/st pack-then-unpack,

@@ -162,7 +162,17 @@ void note(Odd &o, int path, std::uint32_t reg, char how, std::uint32_t address) 
 
 struct GsSink {
     int path;
+    std::uint64_t hwreg[32] = {};
+    std::size_t hwreg_count = 0;
+    ~GsSink() { flush_hwreg(); }
+    void flush_hwreg() {
+        if (hwreg_count) {
+            gs::write_hwreg_batch(hwreg, hwreg_count);
+            hwreg_count = 0;
+        }
+    }
     void tag(const Path &p, const Reg128 &q) {
+        flush_hwreg();
         ++g_tags[path][p.flg];
         g_last_tag[path][0] = q.d[0];
         g_last_tag[path][1] = q.d[1];
@@ -170,6 +180,12 @@ struct GsSink {
         if (((q.d[0] >> 46) & 1u) && p.flg == 0) gs::write(0x00, (q.d[0] >> 47) & 0x7FFu);
     }
     void packed(std::uint32_t reg, const Reg128 &q) {
+        if (reg == 0xEu && (q.d[1] & 0xFFu) == 0x54u) {
+            hwreg[hwreg_count++] = q.d[0];
+            if (hwreg_count == std::size(hwreg)) flush_hwreg();
+            return;
+        }
+        flush_hwreg();
         // 0xB is the one PACKED descriptor the GS manual leaves reserved; 0xE is A+D, whose address byte must name a register.
         if ((reg == 0xEu && !exists(static_cast<std::uint32_t>(q.d[1]) & 0xFFu)) || reg == 0xBu) [[unlikely]]
             note(g_missing[path], path, reg == 0xEu ? static_cast<std::uint32_t>(q.d[1]) & 0xFFu : reg, reg == 0xEu ? 'a' : 'p', 0);
@@ -185,13 +201,18 @@ struct GsSink {
         return true;
     }
     void packed_run(const std::uint8_t *data, std::uint32_t count, std::uint64_t regs, std::uint32_t nreg, std::uint32_t reg) {
+        flush_hwreg();
         gs::write_packed_run(data, count, regs, nreg, reg);
     }
     void reglist(std::uint32_t reg, std::uint64_t value) {
+        flush_hwreg();
         if (reg == 0xBu || reg == 0xEu) [[unlikely]] note(g_missing[path], path, reg, 'r', 0);
         gs::write(reg, value);
     }
-    void image(const std::uint8_t *data, std::uint32_t qwords) { gs::write_image(data, qwords); }
+    void image(const std::uint8_t *data, std::uint32_t qwords) {
+        flush_hwreg();
+        gs::write_image(data, qwords);
+    }
 };
 
 // PATH1's SIGNAL, FINISH and LABEL (gif.hpp): found by the thread that runs VU1 (the emulation thread or the vector thread), kept here
