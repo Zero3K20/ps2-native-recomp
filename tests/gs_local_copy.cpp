@@ -94,11 +94,11 @@ bool check_hwreg() {
         std::uint64_t value;
         std::memcpy(&value, bytes.data() + i, 8);
         ad(0x54, value);
-        if (i == 80) ad(0x7f, 0);
+        if (i == 8) ad(0x7f, 0);
     }
     packet[0].data = (packet.size() - 1) | (1ull << 15) | (1ull << 60);
-    ps2::gif::render(3, reinterpret_cast<const std::uint8_t *>(packet.data()), 15);
-    ps2::gif::render(3, reinterpret_cast<const std::uint8_t *>(packet.data() + 15), static_cast<std::uint32_t>(packet.size() - 15));
+    ps2::gif::render(3, reinterpret_cast<const std::uint8_t *>(packet.data()), 6);
+    ps2::gif::render(3, reinterpret_cast<const std::uint8_t *>(packet.data() + 6), static_cast<std::uint32_t>(packet.size() - 6));
     for (unsigned y = 0; y < height + 2; ++y)
         for (unsigned x = 0; x < width + 2; ++x) {
             std::uint32_t expected = 0xabcdef;
