@@ -4,6 +4,7 @@
 #include "GSTextureCache.h"
 #include "GSTextureReplacements.h"
 #include "GSRendererHW.h"
+#include "GSHashCacheBudget.h"
 #include "GS/GSState.h"
 #include "GS/GSGL.h"
 #include "GS/GSPerfMon.h"
@@ -7176,10 +7177,10 @@ void GSTextureCache::AgeHashCache()
 	// A game called Corvette draws its background FMVs with a ton of 17x17 tiles, which ends up
 	// being about 600 texture uploads per frame. We'll use 800 as an upper bound for a bit of
 	// a buffer, hopefully nothing's going to end up with more textures than that.
-	constexpr u32 MAX_HASH_CACHE_SIZE = 800;
 	constexpr u32 MAX_HASH_CACHE_AGE = 30;
 
-	bool might_need_cache_purge = (m_hash_cache.size() > MAX_HASH_CACHE_SIZE);
+	// ps2-native-recomp: FMV frames can fill the cache with large unique textures before the entry limit is reached.
+	bool might_need_cache_purge = GSHashCacheBudget::IsOverBudget(m_hash_cache.size(), m_hash_cache_memory_usage);
 	if (might_need_cache_purge)
 		s_hash_cache_purge_list.clear();
 
@@ -7201,7 +7202,7 @@ void GSTextureCache::AgeHashCache()
 		// We might free up enough just with "normal" removals above.
 		if (might_need_cache_purge)
 		{
-			might_need_cache_purge = (m_hash_cache.size() > MAX_HASH_CACHE_SIZE);
+			might_need_cache_purge = GSHashCacheBudget::IsOverBudget(m_hash_cache.size(), m_hash_cache_memory_usage);
 			if (might_need_cache_purge)
 				s_hash_cache_purge_list.emplace_back(it, static_cast<s32>(e.age));
 		}
@@ -7215,10 +7216,16 @@ void GSTextureCache::AgeHashCache()
 		std::sort(s_hash_cache_purge_list.begin(), s_hash_cache_purge_list.end(),
 			[](const auto& lhs, const auto& rhs) { return lhs.second > rhs.second; });
 
-		const u32 entries_to_purge = std::min(static_cast<u32>(m_hash_cache.size() - MAX_HASH_CACHE_SIZE),
-			static_cast<u32>(s_hash_cache_purge_list.size()));
-		for (u32 i = 0; i < entries_to_purge; i++)
-			RemoveFromHashCache(s_hash_cache_purge_list[i].first);
+		for (const auto& [it, age] : s_hash_cache_purge_list)
+		{
+			const bool over_entries = m_hash_cache.size() > GSHashCacheBudget::MAX_ENTRIES;
+			const bool over_bytes = m_hash_cache_memory_usage > GSHashCacheBudget::MAX_BYTES;
+			if (!over_entries && !over_bytes)
+				break;
+			if (over_bytes && !over_entries && it->second.is_replacement)
+				continue;
+			RemoveFromHashCache(it);
+		}
 	}
 }
 
