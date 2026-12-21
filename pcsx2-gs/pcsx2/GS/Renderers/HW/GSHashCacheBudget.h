@@ -1,5 +1,6 @@
 #pragma once
 
+// ps2-native-recomp: byte limit for unused hash-cache textures.
 #include <cstddef>
 #include <cstdint>
 

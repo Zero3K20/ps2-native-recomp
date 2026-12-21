@@ -7216,12 +7216,13 @@ void GSTextureCache::AgeHashCache()
 		std::sort(s_hash_cache_purge_list.begin(), s_hash_cache_purge_list.end(),
 			[](const auto& lhs, const auto& rhs) { return lhs.second > rhs.second; });
 
-		for (const auto& [it, age] : s_hash_cache_purge_list)
+		for (const auto& candidate : s_hash_cache_purge_list)
 		{
 			const bool over_entries = m_hash_cache.size() > GSHashCacheBudget::MAX_ENTRIES;
 			const bool over_bytes = m_hash_cache_memory_usage > GSHashCacheBudget::MAX_BYTES;
 			if (!over_entries && !over_bytes)
 				break;
+			const auto it = candidate.first;
 			if (over_bytes && !over_entries && it->second.is_replacement)
 				continue;
 			RemoveFromHashCache(it);

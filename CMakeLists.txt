@@ -341,6 +341,12 @@ if(NOT EMSCRIPTEN)
     # the pace's second sign of a new picture, for games that copy into one shown buffer (FRAME at the shown base): ninja ps2pacecopytest
     add_executable(ps2pacecopytest EXCLUDE_FROM_ALL tests/pace_copy.cpp)
     target_include_directories(ps2pacecopytest PRIVATE runtime/include)
+    # the classic renderer's changing-upload cache policy: ninja ps2uploadcachetest
+    add_executable(ps2uploadcachetest EXCLUDE_FROM_ALL tests/upload_cache_policy.cpp)
+    target_include_directories(ps2uploadcachetest PRIVATE runtime/src)
+    # the PCSX2 texture hash cache's byte and entry limits: ninja ps2gshashcachebudgettest
+    add_executable(ps2gshashcachebudgettest EXCLUDE_FROM_ALL tests/gs_hash_cache_budget.cpp)
+    target_include_directories(ps2gshashcachebudgettest PRIVATE pcsx2-gs/pcsx2/GS/Renderers/HW)
     # the lines of the picture each video mode shows (480p must not be cut like a TV picture): ninja ps2displaylinestest
     add_executable(ps2displaylinestest EXCLUDE_FROM_ALL tests/display_lines.cpp)
     target_include_directories(ps2displaylinestest PRIVATE runtime/src)

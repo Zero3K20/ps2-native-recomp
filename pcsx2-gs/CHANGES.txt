@@ -6,7 +6,7 @@ each with its license file or header: fmt (MIT), fast_float (MIT / Apache-2.0 / 
 Vulkan headers (Apache-2.0 / MIT), Vulkan Memory Allocator (MIT, in its header), xxHash (BSD-2, in its header),
 IconsFontAwesome.h (zlib), shaderc headers (Apache-2.0).
 
-Files are copied by import.py and unchanged, except the ones below (changed 2026-12-14 to 2026-12-17 by the ps2-native-recomp project). Every change is
+Files are copied by import.py and unchanged, except the ones below (changed 2026-12-14 to 2026-12-21 by the ps2-native-recomp project). Every change is
 marked with "ps2-native-recomp" in the file; PCSX2_GS_LIBRARY is defined when we build it, so without it the files behave as in PCSX2.
 
 Left out, with PCSX2_GS_LIBRARY
@@ -55,6 +55,10 @@ For save states and for changing the renderer while a game runs
 For a depth buffer the game reads and sends back unchanged
   pcsx2/GS/Renderers/HW/GSTextureCache.h
                                     one friend declaration (PS2GSStateAccess): finds the depth target to copy it on the card
+
+For video playback's texture hash cache
+  pcsx2/GS/Renderers/HW/GSTextureCache.cpp, GSHashCacheBudget.h
+                                    evicts oldest unused textures over 512 MB, rather than waiting for its 1 GB emergency clear
 
 Mistakes in the original that only show in a build like ours
   pcsx2/GS/Renderers/DX11/D3D.cpp   includes the Vulkan header only when Vulkan is built
