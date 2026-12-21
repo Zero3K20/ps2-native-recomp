@@ -119,12 +119,16 @@ void ee_part() {
     const std::int32_t tied = make_thread(0x00102200u, 0);
     syscall_with(0x22, static_cast<std::uint32_t>(tied), 0);
     check(kernel::current_thread() == preferred, "EE: equal-priority threads keep their ready order");
+    syscall_with(0x32);  // SleepThread: the equal-priority ready thread should run next
+    check(kernel::current_thread() == tied, "EE: the next equal-priority ready thread is selected");
+    syscall_with(0x32);  // SleepThread: the lower-priority worker should run
+    check(kernel::current_thread() == tid, "EE: a sleeping thread yields to the next ready priority");
     syscall_with(0x25, static_cast<std::uint32_t>(tied));  // TerminateThread
     syscall_with(0x21, static_cast<std::uint32_t>(tied));  // DeleteThread
     const std::int32_t reused = make_thread(0x00102300u, 0);
     check(reused == tied, "EE: deleting a dormant slot makes its id reusable");
     syscall_with(0x22, static_cast<std::uint32_t>(reused), 0);
-    check(kernel::current_thread() == preferred, "EE: a reused thread slot is considered by scheduling");
+    check(kernel::current_thread() == reused, "EE: a reused thread slot is considered by scheduling");
 }
 
 // ---- IOP -----------------------------------------------------------------------------------------------------------------

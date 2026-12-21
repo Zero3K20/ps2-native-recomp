@@ -1664,8 +1664,18 @@ std::function<void()> alarm_action(int id) {
 void state(ps2::state::Stream &s) {
     s.tag("eekern");
     if (s.saving() && (g_in_handler || !g_guest_calls.empty())) throw std::runtime_error("the EE is inside an interrupt handler");
-    s.map(g_threads);
-    if (s.loading()) rebuild_thread_scan();
+    if (s.loading()) {
+        g_thread_scan.clear();
+        try {
+            s.map(g_threads);
+        } catch (...) {
+            rebuild_thread_scan();
+            throw;
+        }
+        rebuild_thread_scan();
+    } else {
+        s.map(g_threads);
+    }
     s.map(g_semas, [&s](Semaphore &v) {
         s.pod(v.count);
         s.pod(v.max);
