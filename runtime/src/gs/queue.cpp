@@ -193,7 +193,8 @@ void Ring::post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *d
             const std::uint64_t held = borrower_ ? held_.load(std::memory_order_acquire) : ~0ull;
             const std::uint64_t available = std::min(tail_seen_, held);
             const std::uint64_t pos = write_ & mask_;
-            if (pos + bytes <= capacity_ && end - available <= capacity_) {
+            const std::uint64_t previous_pos = last_gif_start_ & mask_;
+            if (previous_pos + sizeof(Header) + combined <= capacity_ && pos + bytes <= capacity_ && end - available <= capacity_) {
                 std::memcpy(buffer_.get() + pos, data, bytes);
                 previous.bytes = static_cast<std::uint32_t>(combined);
                 previous.arg1 += arg1;
@@ -210,7 +211,8 @@ void Ring::post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *d
         last_gif_valid_ = false;
         const bool spilled = sizeof(Header) + align16(bytes) > spill_above_;
         const std::uint64_t pos = write_ & mask_;
-        const std::uint64_t need = sizeof(Header) + align16(bytes);
+        const std::uint64_t ring_bytes = lent || spilled ? sizeof(void *) : bytes;
+        const std::uint64_t need = sizeof(Header) + align16(ring_bytes);
         const std::uint64_t start = write_ + (pos + need > capacity_ ? capacity_ - pos : 0);
         if (lent) {
             post_lent(type, arg0, arg1, data, bytes);

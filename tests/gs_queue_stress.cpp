@@ -398,13 +398,105 @@ int gif_lent_coalesce_case() {
     return ok ? 0 : 1;
 }
 
+int gif_wrap_coalesce_case() {
+    Ring ring;
+    ring.start(1u << 16);
+    std::vector<std::uint8_t> filler(16368, 0xA5);
+    const std::uint32_t filler_sizes[] = {16368, 16368, 16368, 16288};
+    for (const std::uint32_t bytes : filler_sizes) {
+        ring.post(kVblank, 0, 0, filler.data(), bytes);
+        Header h;
+        const std::uint8_t *payload = nullptr;
+        if (!ring.peek(h, payload)) return 1;
+        ring.pop(h);
+    }
+
+    const std::uint8_t first[64] = {1, 2, 3};
+    const std::uint8_t second[16] = {4, 5, 6};
+    ring.hold();
+    ring.post(kGif, 2, 4, first, sizeof first);
+    ring.post(kGif, 2, 1, second, sizeof second);
+    ring.flush();
+
+    Header h;
+    const std::uint8_t *payload = nullptr;
+    if (!ring.peek(h, payload) || h.type != kGif || h.arg0 != 2 || h.arg1 != 4 || h.bytes != sizeof first ||
+        std::memcmp(payload, first, sizeof first) != 0) {
+        std::fprintf(stderr, "GIF wrap coalescing: chunk ending at the ring boundary was corrupted\n");
+        return 1;
+    }
+    ring.pop(h);
+    if (!ring.peek(h, payload) || h.type != kGif || h.arg0 != 2 || h.arg1 != 1 || h.bytes != sizeof second ||
+        std::memcmp(payload, second, sizeof second) != 0) {
+        std::fprintf(stderr, "GIF wrap coalescing: following chunk was not wrapped as a separate message\n");
+        return 1;
+    }
+    ring.pop(h);
+    std::puts("GIF wrap coalescing: boundary chunks remain separate and intact");
+    return 0;
+}
+
+int gif_lent_wrap_coalesce_case() {
+    Ring input, output;
+    input.start(1u << 16);
+    output.start(1u << 16);
+    input.lend_into(output);
+
+    std::uint8_t initial[640]{};
+    input.post(kGif, 0, 40, initial, sizeof initial);
+    input.flush();
+    Header input_header;
+    const std::uint8_t *input_data = nullptr;
+    if (!input.peek(input_header, input_data)) return 1;
+    output.post(kGif, 3, 40, input_data, 640);
+    output.flush();
+    Header output_header;
+    const std::uint8_t *output_data = nullptr;
+    if (!output.peek(output_header, output_data)) return 1;
+    output.pop(output_header);
+    input.pop(input_header);
+
+    std::vector<std::uint8_t> filler(16368, 0x5A);
+    const std::uint32_t filler_sizes[] = {16368, 16368, 16368, 16256};
+    for (const std::uint32_t bytes : filler_sizes) {
+        output.post(kVblank, 0, 0, filler.data(), bytes);
+        if (!output.peek(output_header, output_data)) return 1;
+        output.pop(output_header);
+    }
+
+    std::uint8_t frame[640];
+    for (std::size_t i = 0; i < sizeof frame; ++i) frame[i] = static_cast<std::uint8_t>(i * 13);
+    input.post(kGif, 0, 40, frame, sizeof frame);
+    input.flush();
+    if (!input.peek(input_header, input_data)) return 1;
+    output.hold();
+    output.post(kGif, 3, 20, input_data, 320);
+    output.post(kGif, 3, 20, input_data + 320, 320);
+    input.pop(input_header);
+    output.flush();
+
+    const bool ok = output.peek(output_header, output_data) && output_header.type == kGif && output_header.arg0 == 3 &&
+                    output_header.arg1 == 40 && output_header.bytes == sizeof frame && std::memcmp(output_data, frame, sizeof frame) == 0;
+    if (ok) output.pop(output_header);
+    Header extra;
+    if (output.peek(extra, output_data)) {
+        output.pop(extra);
+        std::fprintf(stderr, "GIF lent wrap coalescing: adjacent borrowed chunks did not merge\n");
+        return 1;
+    }
+    std::printf("GIF lent wrap coalescing: %s\n", ok ? "header tracked correctly across ring boundary" : "FAIL");
+    return ok ? 0 : 1;
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && std::strcmp(argv[1], "--gif-coalesce-only") == 0) {
-        return gif_coalesce_case() | gif_lent_coalesce_case();
+        return gif_coalesce_case() | gif_lent_coalesce_case() | gif_wrap_coalesce_case() | gif_lent_wrap_coalesce_case();
     }
     g_ticker.start();
     int failed = gif_coalesce_case();
     failed |= gif_lent_coalesce_case();
+    failed |= gif_wrap_coalesce_case();
+    failed |= gif_lent_wrap_coalesce_case();
     failed |= deferred_wake_case();
     failed |= lend_case(256u << 10, 64u << 10, 400000, 7);
     failed |= lend_case(1u << 20, 256u << 10, 400000, 8);
