@@ -103,6 +103,28 @@ void ee_part() {
     check(tid > 1, "EE: CreateThread creates a worker thread");
     syscall_with(0x22, static_cast<std::uint32_t>(tid), 0);  // StartThread
     check(c.r[29].w[0] == stack + size - 0x10u, "EE: StartThread keeps full small stack (no 0x2A0 reserve subtracted)");
+
+    const auto make_thread = [&](std::uint32_t entry, std::uint32_t priority) {
+        std::memset(ps2::g_ram + tp, 0, 40);
+        ps2::store(ps2::g_ram + tp + 4, entry);
+        ps2::store(ps2::g_ram + tp + 8, stack);
+        ps2::store(ps2::g_ram + tp + 12, size);
+        ps2::store(ps2::g_ram + tp + 20, priority);
+        return syscall_with(0x20, tp);
+    };
+    const std::int32_t preferred = make_thread(0x00102100u, 0);
+    syscall_with(0x22, static_cast<std::uint32_t>(preferred), 0);
+    check(kernel::current_thread() == preferred, "EE: a newly started higher-priority thread preempts");
+
+    const std::int32_t tied = make_thread(0x00102200u, 0);
+    syscall_with(0x22, static_cast<std::uint32_t>(tied), 0);
+    check(kernel::current_thread() == preferred, "EE: equal-priority threads keep their ready order");
+    syscall_with(0x25, static_cast<std::uint32_t>(tied));  // TerminateThread
+    syscall_with(0x21, static_cast<std::uint32_t>(tied));  // DeleteThread
+    const std::int32_t reused = make_thread(0x00102300u, 0);
+    check(reused == tied, "EE: deleting a dormant slot makes its id reusable");
+    syscall_with(0x22, static_cast<std::uint32_t>(reused), 0);
+    check(kernel::current_thread() == preferred, "EE: a reused thread slot is considered by scheduling");
 }
 
 // ---- IOP -----------------------------------------------------------------------------------------------------------------

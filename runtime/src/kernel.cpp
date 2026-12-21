@@ -85,6 +85,7 @@ struct Alarm {
 };
 
 std::map<int, Thread> g_threads;
+std::vector<Thread *> g_thread_scan;
 std::map<int, Semaphore> g_semas;
 // The semaphores with an id below 256 (all that a game can create) by id, so signal and wait need no map lookup. The map's nodes
 // do not move, so the pointers hold until the map changes; every change calls index_semas() (follows upstream e2fdb49). Not part of
@@ -161,6 +162,23 @@ int lowest_free(const Map &map, int limit, int first = 1) {
 std::uint32_t arg(const Cpu &c, int i) { return c.r[4 + i].w[0]; }
 void ret(Cpu &c, std::int64_t v) { c.r[2].sd[0] = v; }
 
+void index_thread(Thread &t) {
+    const auto it = std::lower_bound(g_thread_scan.begin(), g_thread_scan.end(), t.id, [](const Thread *entry, int id) { return entry->id < id; });
+    if (it != g_thread_scan.end() && (*it)->id == t.id) *it = &t;
+    else g_thread_scan.insert(it, &t);
+}
+
+void unindex_thread(int id) {
+    const auto it = std::lower_bound(g_thread_scan.begin(), g_thread_scan.end(), id, [](const Thread *entry, int key) { return entry->id < key; });
+    if (it != g_thread_scan.end() && (*it)->id == id) g_thread_scan.erase(it);
+}
+
+void rebuild_thread_scan() {
+    g_thread_scan.clear();
+    g_thread_scan.reserve(g_threads.size());
+    for (auto &[id, t] : g_threads) g_thread_scan.push_back(&t);
+}
+
 Thread *current() {
     auto it = g_threads.find(g_current);
     return it == g_threads.end() ? nullptr : &it->second;
@@ -180,7 +198,8 @@ void make_ready(Thread &t) {
 
 Thread *best_ready() {
     Thread *best = nullptr;
-    for (auto &[id, t] : g_threads) {
+    for (Thread *candidate : g_thread_scan) {
+        Thread &t = *candidate;
         if (t.status != kReady && t.status != kRun) continue;
         if (!best || t.priority < best->priority || (t.priority == best->priority && t.order < best->order)) best = &t;
     }
@@ -526,7 +545,7 @@ int create_thread(Cpu &c) {
     t.attr = ld32(p + 28);
     t.option = ld32(p + 32);
     t.heap = current() ? current()->heap : 0;
-    g_threads[t.id] = t;
+    index_thread(g_threads[t.id] = t);
     if (g_options.trace_threads || g_options.trace_syscalls)
         std::fprintf(stderr, "[thread] create %d entry 0x%08X stack 0x%08X+0x%X prio %d\n", t.id, t.entry, t.stack, t.stack_size, t.priority);
     return t.id;
@@ -560,6 +579,7 @@ void exit_current(Cpu &c, bool remove) {
     if (!t) return;
     make_dormant(*t);
     if (remove) {
+        unindex_thread(t->id);
         g_threads.erase(t->id);
         g_current = 0;
     }
@@ -642,6 +662,7 @@ const char *syscall_name(std::uint32_t n);
 
 void reset() {
     g_threads.clear();
+    g_thread_scan.clear();
     g_semas.clear();
     index_semas();
     g_intc_handlers.clear();
@@ -687,6 +708,7 @@ void start_main_thread(std::uint32_t entry, std::uint32_t gp, std::uint32_t argc
     t.entry = entry;
     t.gp = gp;
     g_threads[t.id] = t;
+    index_thread(g_threads[t.id]);
     g_current = t.id;
     Cpu &c = g_cpu;
     std::memset(&c, 0, sizeof c);
@@ -1218,6 +1240,7 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
         Thread *t = thread(static_cast<int>(arg(c, 0)));
         if (!t || t->status != kDormant) { ret(c, -1); break; }
         ret(c, t->id);
+        unindex_thread(t->id);
         g_threads.erase(t->id);
         break;
     }
@@ -1642,6 +1665,7 @@ void state(ps2::state::Stream &s) {
     s.tag("eekern");
     if (s.saving() && (g_in_handler || !g_guest_calls.empty())) throw std::runtime_error("the EE is inside an interrupt handler");
     s.map(g_threads);
+    if (s.loading()) rebuild_thread_scan();
     s.map(g_semas, [&s](Semaphore &v) {
         s.pod(v.count);
         s.pod(v.max);
