@@ -1,4 +1,5 @@
 #include "gpu.hpp"
+#include "upload_cache_policy.hpp"
 #include "hwdraw.hpp"
 #include "overlay.hpp"
 #include "setup.hpp"
@@ -1057,6 +1058,7 @@ std::vector<std::uint32_t> g_cache_copy;
 std::deque<CacheEntry> g_cache_ring;
 std::unordered_multimap<std::uint64_t, CacheEntry *> g_cache_index;
 std::unordered_map<std::uint64_t, std::uint32_t> g_cache_seen;
+detail::UploadCachePolicy g_upload_cache_policy;
 std::uint32_t g_cache_head = 0;
 std::uint64_t g_serial = 1;
 std::uint64_t g_cache_uids = 0, g_cache_uid = 0;  // entries made so far; the uid of the entry the last cache_find / cache_insert gave
@@ -3590,22 +3592,30 @@ std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uin
     std::uint32_t offset = 0, source = 0;
     std::uint64_t upload_key = 0;
     if (n >= kCacheMinBytes) {
-        const std::uint64_t key = content_key(bytes, n);
-        upload_key = key;
-        bool cached = cache_find(key, bytes, n, offset);
-        if (!cached && ++g_cache_seen[key] >= 2) {
-            cached = cache_insert(key, bytes, n, offset);
-            // The ring cannot evict its oldest entry while the pending submit reads it. A texture drawn every frame
-            // is read again before the next insert, so without a submit here the cache would take nothing new
-            // once it wraps, and every upload from then on goes through the per-submit buffer.
-            if (!cached && !g_cache_ring.empty() && g_cache_ring.front().used == g_serial) {
-                emit_all();
-                submit(nullptr);
-                cached = cache_insert(key, bytes, n, offset);
+        const bool overrides = g_tex_overrides_enabled || g_tex_dump_enabled;
+        const detail::UploadCacheDescriptor descriptor{im.dbp, im.dbw, im.dpsm, im.dsax, im.dsay, im.rrw, im.total, im.done, pixels, lead_bits, n};
+        bool cacheable = overrides || g_upload_cache_policy.should_hash(descriptor);
+        if (cacheable) {
+            const std::uint64_t key = content_key(bytes, n);
+            upload_key = key;
+            if (!overrides) cacheable = g_upload_cache_policy.observe(descriptor, key);
+            if (cacheable) {
+                bool cached = cache_find(key, bytes, n, offset);
+                if (!cached && ++g_cache_seen[key] >= 2) {
+                    cached = cache_insert(key, bytes, n, offset);
+                    // The ring cannot evict its oldest entry while the pending submit reads it. A texture drawn every frame
+                    // is read again before the next insert, so without a submit here the cache would take nothing new
+                    // once it wraps, and every upload from then on goes through the per-submit buffer.
+                    if (!cached && !g_cache_ring.empty() && g_cache_ring.front().used == g_serial) {
+                        emit_all();
+                        submit(nullptr);
+                        cached = cache_insert(key, bytes, n, offset);
+                    }
+                }
+                if (cached) source = 0x80000000u;
+                if (g_cache_seen.size() > 65536) g_cache_seen.clear();
             }
         }
-        if (cached) source = 0x80000000u;
-        if (g_cache_seen.size() > 65536) g_cache_seen.clear();
     } else if ((g_tex_overrides_enabled || g_tex_dump_enabled) && im.done == 0 && n >= 64) {
         upload_key = content_key(bytes, n);
     }
@@ -7722,6 +7732,7 @@ void suspend() {
     g_cache_index.clear();
     g_cache_ring.clear();
     g_cache_seen.clear();
+    g_upload_cache_policy.clear();
     g_cache_head = 0;
     g_image = Image{};
     g_last_src = {};
