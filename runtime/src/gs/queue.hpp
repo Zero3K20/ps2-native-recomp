@@ -70,6 +70,9 @@ private:
     std::uint64_t capacity_ = 0, mask_ = 0, spill_above_ = 0, wake_bytes_ = kWakeBytes;
     // the producer's own line: where it writes next, what it last published, the tail it last read
     alignas(64) std::uint64_t write_ = 0, published_ = 0, tail_seen_ = 0;
+    std::uint64_t last_gif_start_ = 0, last_gif_end_ = 0;
+    std::uint32_t last_gif_path_ = 0;
+    bool last_gif_valid_ = false;
     bool holding_ = false, wake_owed_ = false;
     std::uint64_t owed_from_ = 0;   // the published position when a held batch first found the consumer asleep and did not wake it
     Ring *lender_ = nullptr;        // lending: the ring whose current message a post may point into (read by every post: on this line)

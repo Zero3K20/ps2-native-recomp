@@ -165,19 +165,79 @@ void Ring::start(std::size_t capacity) {
 }
 
 void Ring::post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes) {
-    if (lender_ && bytes >= kLendMin && static_cast<const std::uint8_t *>(data) >= lender_->window_lo_ &&
-        static_cast<const std::uint8_t *>(data) + bytes <= lender_->window_hi_) {
-        post_lent(type, arg0, arg1, data, bytes);
-        if (qs_on()) g_qs[0].lent.fetch_add(bytes, std::memory_order_relaxed);
-    } else if (sizeof(Header) + align16(bytes) > spill_above_) [[unlikely]] post_spilled(type, arg0, arg1, data, bytes);
-    else put(Header{type, bytes, arg0, arg1}, data, bytes);
+    const bool gif_chunk = type == kGif && arg0 < 4 && bytes != 0 && static_cast<std::uint64_t>(arg1) * 16 == bytes;
+    const bool lent = lender_ && bytes >= kLendMin && static_cast<const std::uint8_t *>(data) >= lender_->window_lo_ &&
+                      static_cast<const std::uint8_t *>(data) + bytes <= lender_->window_hi_;
+    bool merged = false, merged_lent = false;
+    std::uint32_t queued_bytes = bytes;
+    // GIF state is per path, so adjacent raw chunks for that path are one byte stream to the consumer.
+    if (gif_chunk && last_gif_valid_ && last_gif_path_ == arg0 && last_gif_end_ == write_ && last_gif_start_ >= published_) {
+        Header previous;
+        std::uint8_t *const previous_at = buffer_.get() + (last_gif_start_ & mask_);
+        std::memcpy(&previous, previous_at, sizeof previous);
+        const std::uint64_t combined = static_cast<std::uint64_t>(previous.bytes) + bytes;
+        if (combined <= kBatchBytes && previous.type == (static_cast<std::uint32_t>(kGif) | kLent) && lent) {
+            const std::uint8_t *previous_data = nullptr;
+            std::memcpy(&previous_data, previous_at + sizeof previous, sizeof previous_data);
+            if (static_cast<const std::uint8_t *>(data) == previous_data + previous.bytes) {
+                previous.bytes = static_cast<std::uint32_t>(combined);
+                previous.arg1 += arg1;
+                std::memcpy(previous_at, &previous, sizeof previous);
+                lender_->lent_ = true;
+                lender_->lent_upto_ = write_;
+                queued_bytes = previous.bytes;
+                merged = merged_lent = true;
+            }
+        } else if (previous.type == kGif && combined <= kBatchBytes) {
+            const std::uint64_t end = write_ + bytes;
+            const std::uint64_t held = borrower_ ? held_.load(std::memory_order_acquire) : ~0ull;
+            const std::uint64_t available = std::min(tail_seen_, held);
+            const std::uint64_t pos = write_ & mask_;
+            if (pos + bytes <= capacity_ && end - available <= capacity_) {
+                std::memcpy(buffer_.get() + pos, data, bytes);
+                previous.bytes = static_cast<std::uint32_t>(combined);
+                previous.arg1 += arg1;
+                std::memcpy(previous_at, &previous, sizeof previous);
+                write_ = end;
+                last_gif_end_ = write_;
+                queued_bytes = previous.bytes;
+                merged = true;
+                if (write_ - published_ >= kBatchBytes) publish();
+            }
+        }
+    }
+    if (!merged) {
+        last_gif_valid_ = false;
+        const bool spilled = sizeof(Header) + align16(bytes) > spill_above_;
+        const std::uint64_t pos = write_ & mask_;
+        const std::uint64_t need = sizeof(Header) + align16(bytes);
+        const std::uint64_t start = write_ + (pos + need > capacity_ ? capacity_ - pos : 0);
+        if (lent) {
+            post_lent(type, arg0, arg1, data, bytes);
+        } else if (spilled) [[unlikely]] {
+            post_spilled(type, arg0, arg1, data, bytes);
+        } else {
+            put(Header{type, bytes, arg0, arg1}, data, bytes);
+        }
+        if (gif_chunk && write_ != published_ && !spilled) {
+            last_gif_start_ = start;
+            last_gif_end_ = write_;
+            last_gif_path_ = arg0;
+            last_gif_valid_ = true;
+        }
+    }
     if (wait_stats() && g_role == Role::Emulation && g_tl.armed && !g_tl.have_first_draw && (type == kGif || type == kVif1 || type == kVif1Write)) {
         g_tl.first_draw = now_ns();
         g_tl.w_first_draw = emu_wait_total();
         g_tl.have_first_draw = true;
     }
-    if (qs_on()) { QStats &q = g_qs[this == &g_render ? 0 : 1]; q.posts.fetch_add(1, std::memory_order_relaxed); q.bytes.fetch_add(sizeof(Header) + align16(bytes), std::memory_order_relaxed); }
-    if (qmax_on()) [[unlikely]] note_size(this == &g_render ? 0 : 1, type, bytes);
+    if (qs_on()) {
+        QStats &q = g_qs[this == &g_render ? 0 : 1];
+        q.posts.fetch_add(1, std::memory_order_relaxed);
+        q.bytes.fetch_add((merged ? 0 : sizeof(Header)) + align16(bytes), std::memory_order_relaxed);
+    }
+    if (lent && (!merged || merged_lent) && qs_on()) g_qs[0].lent.fetch_add(bytes, std::memory_order_relaxed);
+    if (qmax_on()) [[unlikely]] note_size(this == &g_render ? 0 : 1, type, merged ? queued_bytes : bytes);
 }
 
 // Writes one message (the header and ring_bytes of data) at the head; ring_bytes is never more than a quarter of the ring (post()).
@@ -281,6 +341,7 @@ void Ring::publish(bool force) {
     if (qs_on()) g_qs[this == &g_render ? 0 : 1].publishes.fetch_add(1, std::memory_order_relaxed);
     const std::uint64_t before = published_;
     published_ = write_;
+    last_gif_valid_ = false;
     head_.store(write_, std::memory_order_seq_cst);
     if (consumer_waiting_.load(std::memory_order_seq_cst)) [[unlikely]] {
         // Held: the producer is the slower side right now (the consumer ran dry). Waking it for every batch costs the producer a system

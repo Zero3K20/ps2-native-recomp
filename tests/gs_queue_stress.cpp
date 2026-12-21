@@ -305,9 +305,107 @@ int lend_case(std::size_t cap_a, std::size_t cap_b, std::uint32_t messages, std:
     return errors.load() ? 1 : 0;
 }
 
-int main() {
+int gif_coalesce_case() {
+    Ring ring;
+    ring.start(1u << 20);
+    ring.hold();
+    const std::uint8_t first[16] = {1, 2, 3};
+    const std::uint8_t second[32] = {4, 5, 6};
+    const std::uint8_t third[16] = {7, 8, 9};
+    ring.post(kGif, 1, 1, first, sizeof first);
+    ring.post(kGif, 1, 2, second, sizeof second);
+    ring.post(kVblank, 0, 0, nullptr, 0);
+    ring.post(kGif, 1, 1, third, sizeof third);
+    ring.post(kGif, 2, 1, first, sizeof first);
+    ring.post(kGif, 1 | 0x200, 1, second, 16);  // A trip-ticket message is not ordinary GIF payload.
+    ring.post(kGif, 1, 1, third, sizeof third);
+    ring.flush();
+
+    struct Expected { Type type; std::uint32_t path, qwc, bytes; const std::uint8_t *data; };
+    const Expected expected[] = {
+        {kGif, 1, 3, 48, first},
+        {kVblank, 0, 0, 0, nullptr},
+        {kGif, 1, 1, 16, third},
+        {kGif, 2, 1, 16, first},
+        {kGif, 1 | 0x200, 1, 16, second},
+        {kGif, 1, 1, 16, third},
+    };
+    std::uint32_t errors = 0;
+    for (std::size_t i = 0; i < std::size(expected); ++i) {
+        const Expected &e = expected[i];
+        Header h;
+        const std::uint8_t *payload = nullptr;
+        if (!ring.peek(h, payload)) {
+            std::fprintf(stderr, "GIF coalescing: queue ended early\n");
+            return 1;
+        }
+        bool ok = h.type == static_cast<std::uint32_t>(e.type) && h.arg0 == e.path && h.arg1 == e.qwc && h.bytes == e.bytes;
+        if (e.data) {
+            if (i == 0) {  // the first item is the merged pair
+                ok = ok && std::memcmp(payload, first, sizeof first) == 0 &&
+                     std::memcmp(payload + sizeof first, second, sizeof second) == 0;
+            } else {
+                ok = ok && std::memcmp(payload, e.data, e.bytes) == 0;
+            }
+        }
+        if (!ok) {
+            std::fprintf(stderr, "GIF coalescing: wrong message or payload\n");
+            ++errors;
+        }
+        ring.pop(h);
+    }
+    Header extra;
+    const std::uint8_t *payload = nullptr;
+    if (ring.peek(extra, payload)) {
+        std::fprintf(stderr, "GIF coalescing: unexpected extra message\n");
+        ring.pop(extra);
+        ++errors;
+    }
+    std::printf("GIF coalescing: %s\n", errors ? "FAIL" : "same-path chunks merged; boundaries preserved");
+    return errors ? 1 : 0;
+}
+
+int gif_lent_coalesce_case() {
+    Ring input, output;
+    input.start(1u << 20);
+    output.start(1u << 20);
+    input.lend_into(output);
+    std::uint8_t data[512];
+    for (std::size_t i = 0; i < sizeof data; ++i) data[i] = static_cast<std::uint8_t>(i * 13);
+    input.post(kGif, 0, sizeof data / 16, data, sizeof data);
+    input.flush();
+
+    Header source_header;
+    const std::uint8_t *source_data = nullptr;
+    if (!input.peek(source_header, source_data)) return 1;
+    output.hold();
+    output.post(kGif, 3, 16, source_data, 256);
+    output.post(kGif, 3, 16, source_data + 256, 256);
+    input.pop(source_header);
+    output.flush();
+
+    Header h;
+    const std::uint8_t *payload = nullptr;
+    bool ok = output.peek(h, payload) && h.type == kGif && h.arg0 == 3 && h.arg1 == 32 && h.bytes == sizeof data &&
+              std::memcmp(payload, data, sizeof data) == 0;
+    if (ok) output.pop(h);
+    Header extra;
+    if (output.peek(extra, payload)) {
+        output.pop(extra);
+        ok = false;
+    }
+    std::printf("GIF lent coalescing: %s\n", ok ? "contiguous borrowed chunks merged safely" : "FAIL");
+    return ok ? 0 : 1;
+}
+
+int main(int argc, char **argv) {
+    if (argc > 1 && std::strcmp(argv[1], "--gif-coalesce-only") == 0) {
+        return gif_coalesce_case() | gif_lent_coalesce_case();
+    }
     g_ticker.start();
-    int failed = deferred_wake_case();
+    int failed = gif_coalesce_case();
+    failed |= gif_lent_coalesce_case();
+    failed |= deferred_wake_case();
     failed |= lend_case(256u << 10, 64u << 10, 400000, 7);
     failed |= lend_case(1u << 20, 256u << 10, 400000, 8);
     failed |= lend_case(256u << 10, 1u << 20, 400000, 9);
