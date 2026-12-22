@@ -1,5 +1,6 @@
 // A relocatable module (SNR2 or xff2 header) found by the backwards header scan must answer for a missing entry the same way on the
 // first lookup as on every later one. No game needed: ninja ps2dispatchmoduletest.
+#include "ps2/ee_live.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/system.hpp"
 
@@ -83,6 +84,10 @@ void check_unit_cache() {
     const ps2::UnitInfo none{};
     ps2::register_units(&g_unit, 1);
     check(ps2::has_code(kKnown), "registered unit is found", "unit cache");
+    ps2::set_program_units(false);
+    check(!ps2::has_code(kKnown), "parking program units invalidates the cached unit", "unit cache");
+    ps2::set_program_units(true);
+    check(ps2::has_code(kKnown), "restoring program units invalidates the cached unit", "unit cache");
     ps2::register_units(&moved, 1);
     check(!ps2::has_code(kKnown) && ps2::has_code(kBase + kKnown), "unit registration invalidates the cached unit", "unit cache");
     ps2::register_units(&none, 0);

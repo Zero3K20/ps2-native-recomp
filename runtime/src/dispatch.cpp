@@ -281,6 +281,7 @@ void check_program_units() {
         const bool gone = changed * 2 > u.count;
         if (gone == (slot == nullptr)) continue;
         slot = gone ? nullptr : u.unit;
+        g_cached_unit = nullptr;
         ++(gone ? off : on);
         low = std::min(low, u.unit->base);
         high = std::max(high, u.unit->base + u.unit->size);
@@ -297,9 +298,14 @@ void check_program_units() {
 // boot program itself runs again. Off, no pc has a unit, and modules, live translation or the interpreter serve it.
 void set_program_units(bool on) {
     static std::vector<const UnitInfo *> parked;
-    if (!on && !g_index.empty()) parked.swap(g_index), g_index.clear();
+    if (!on && !g_index.empty()) {
+        parked.swap(g_index);
+        g_index.clear();
+        g_cached_unit = nullptr;
+    }
     else if (on && g_index.empty() && !parked.empty()) {
         g_index.swap(parked);
+        g_cached_unit = nullptr;
         check_program_units();
     }
 }
