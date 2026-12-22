@@ -29,6 +29,8 @@ namespace {
 
 std::vector<UnitInfo> g_units;
 std::vector<const UnitInfo *> g_index;
+const UnitInfo *g_cached_unit = nullptr;
+std::uint32_t g_cached_unit_base = 0;
 std::uint32_t g_origin = 0;
 std::uint32_t g_unit_size = 1;
 std::set<std::uint32_t> g_misses;
@@ -209,9 +211,12 @@ const Instance *instance_for(std::uint32_t pc, bool needs_entry = false) {
 }
 
 const UnitInfo *unit_for(std::uint32_t pc) {
+    if (g_cached_unit && pc >= g_cached_unit_base && pc - g_cached_unit_base < g_unit_size) return g_cached_unit;
     const std::uint32_t slot = (pc - g_origin) / g_unit_size;
     if (pc < g_origin || slot >= g_index.size()) return nullptr;
-    return g_index[slot];
+    g_cached_unit_base = g_origin + slot * g_unit_size;
+    g_cached_unit = g_index[slot];
+    return g_cached_unit;
 }
 
 void record_miss(std::uint32_t pc) {
@@ -231,14 +236,20 @@ void record_miss(std::uint32_t pc) {
 
 void register_units(const UnitInfo *units, std::uint32_t count) {
     g_units.assign(units, units + count);
-    if (g_units.empty()) return;
+    g_index.clear();
+    g_cached_unit = nullptr;
+    g_unit_groups.clear();
+    g_unit_words.clear();
+    if (g_units.empty()) {
+        g_origin = 0;
+        g_unit_size = 1;
+        return;
+    }
     std::sort(g_units.begin(), g_units.end(), [](const UnitInfo &a, const UnitInfo &b) { return a.base < b.base; });
     g_origin = g_units.front().base;
     g_unit_size = g_units.front().size;
     g_index.assign((g_units.back().base - g_origin) / g_unit_size + 1, nullptr);
     for (const UnitInfo &u : g_units) g_index[(u.base - g_origin) / g_unit_size] = &u;
-    g_unit_groups.clear();
-    g_unit_words.clear();
 }
 
 void note_program_words() {

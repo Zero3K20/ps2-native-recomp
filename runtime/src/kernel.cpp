@@ -213,8 +213,11 @@ void reschedule(Cpu &c) {
     Thread *cur = current();
     // A running thread that suspended itself stays suspended only if another thread can take over; with none
     // ready it keeps the processor and runs again.
-    if (cur && cur->status == kSuspend && !best_ready()) cur->status = kRun;
     Thread *best = best_ready();
+    if (cur && cur->status == kSuspend && !best) {
+        cur->status = kRun;
+        best = cur;
+    }
     if (best == cur && cur && cur->status == kRun) return;
     switch_to(c, best);
 }
