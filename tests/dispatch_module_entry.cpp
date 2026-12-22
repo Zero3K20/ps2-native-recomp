@@ -75,10 +75,24 @@ void run(const char *format, std::uint32_t magic, std::uint32_t size_at) {
     ps2::dispatch(d, 0, 0);
     check(g_calls == 1 && g_calls_entry_zero == 0 && d.r[2].w[0] == 1, "cold dispatch to the known entry runs the unit with entry 1", format);
 }
+
+void check_unit_cache() {
+    std::memset(g_entries, 0, sizeof g_entries);
+    g_entries[kKnown / 4] = 1;
+    const ps2::UnitInfo moved{kBase, kSize, unit_fn, g_entries};
+    const ps2::UnitInfo none{};
+    ps2::register_units(&g_unit, 1);
+    check(ps2::has_code(kKnown), "registered unit is found", "unit cache");
+    ps2::register_units(&moved, 1);
+    check(!ps2::has_code(kKnown) && ps2::has_code(kBase + kKnown), "unit registration invalidates the cached unit", "unit cache");
+    ps2::register_units(&none, 0);
+    check(!ps2::has_code(kBase + kKnown), "empty registration clears the unit cache", "unit cache");
+}
 }
 
 int main() {
     std::printf("relocatable module lookup, missing entry:\n");
+    check_unit_cache();
     run("SNR2", 0x32524E53u, 0x2C);
     run("xff2", 0x32666678u, 0x14);
     if (g_failed) {
