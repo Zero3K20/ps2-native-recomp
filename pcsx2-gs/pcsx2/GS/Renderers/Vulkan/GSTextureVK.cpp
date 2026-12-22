@@ -357,22 +357,44 @@ bool GSTextureVK::Update(const GSVector4i& r, const void* data, int pitch, int l
 		VKStreamBuffer& sbuffer = GSDeviceVK::GetInstance()->GetTextureUploadBuffer();
 		if (!sbuffer.ReserveMemory(required_size, GSDeviceVK::GetInstance()->GetBufferCopyOffsetAlignment()))
 		{
-			GSDeviceVK* dev = GSDeviceVK::GetInstance();
-			if (!dev->IsPresenting())
+			// A failed reservation means the current command buffer itself has filled the ring: there is no older
+			// completed fence that can make enough room. Submitting it here can split a video frame across presents
+			// and cause a visible hitch. Grow the ring instead; the old buffer is deferred until the current frame's
+			// fence completes, so commands already recorded against it remain valid.
+			constexpr u32 MAX_TEXTURE_UPLOAD_BUFFER_SIZE = 256u * 1024u * 1024u;
+			const u32 current_size = sbuffer.GetCurrentSize();
+			const u32 grown_size = current_size < MAX_TEXTURE_UPLOAD_BUFFER_SIZE
+				? (current_size <= MAX_TEXTURE_UPLOAD_BUFFER_SIZE / 2u ? current_size * 2u : MAX_TEXTURE_UPLOAD_BUFFER_SIZE)
+				: current_size;
+			bool reserved = false;
+			if (grown_size > current_size &&
+				sbuffer.Create(VK_BUFFER_USAGE_TRANSFER_SRC_BIT, grown_size) &&
+				(sbuffer.ReserveMemory(required_size, GSDeviceVK::GetInstance()->GetBufferCopyOffsetAlignment())))
 			{
-				dev->ExecuteCommandBuffer(
-					false, "While waiting for %u bytes in texture upload buffer", required_size);
-			}
-			else
-			{
-				dev->ExecuteCommandBufferAndRestartPresent(
-					false, "While waiting for %u bytes in texture upload buffer", required_size);
+				Console.WriteLn("GS: grew texture upload buffer from %u MiB to %u MiB to absorb an upload burst",
+					current_size / (1024u * 1024u), grown_size / (1024u * 1024u));
+				reserved = true;
 			}
 
-			if (!sbuffer.ReserveMemory(required_size, GSDeviceVK::GetInstance()->GetBufferCopyOffsetAlignment()))
+			if (!reserved)
 			{
-				Console.Error("Failed to reserve texture upload memory (%u bytes).", required_size);
-				return false;
+				GSDeviceVK* dev = GSDeviceVK::GetInstance();
+				if (!dev->IsPresenting())
+				{
+					dev->ExecuteCommandBuffer(
+						false, "While waiting for %u bytes in texture upload buffer", required_size);
+				}
+				else
+				{
+					dev->ExecuteCommandBufferAndRestartPresent(
+						false, "While waiting for %u bytes in texture upload buffer", required_size);
+				}
+
+				if (!sbuffer.ReserveMemory(required_size, GSDeviceVK::GetInstance()->GetBufferCopyOffsetAlignment()))
+				{
+					Console.Error("Failed to reserve texture upload memory (%u bytes).", required_size);
+					return false;
+				}
 			}
 		}
 
