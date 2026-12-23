@@ -21,6 +21,7 @@
 #include <cstring>
 #include <deque>
 #include <map>
+#include <optional>
 #include <vector>
 
 namespace ps2::kernel {
@@ -84,24 +85,57 @@ struct Alarm {
     std::uint64_t due{};
 };
 
-std::map<int, Thread> g_threads;
-std::map<int, Semaphore> g_semas;
-// The semaphores with an id below 256 (all that a game can create) by id, so signal and wait need no map lookup. The map's nodes
-// do not move, so the pointers hold until the map changes; every change calls index_semas() (follows upstream e2fdb49). Not part of
-// a save state: it is rebuilt from the map after a load.
-std::array<Semaphore *, 256> g_sema_index{};
+// Stable slots for direct lookup, with a compact sorted list for scheduler iteration.
+template <typename T>
+class Slots {
+    using Entry = std::pair<int, T>;
+    std::array<std::optional<Entry>, 256> slots_{};
+    std::array<int, 256> ids_{};
+    std::size_t size_ = 0;
 
-void index_semas() {
-    g_sema_index.fill(nullptr);
-    for (auto &[id, sema] : g_semas)
-        if (id >= 0 && id < 256) g_sema_index[static_cast<std::size_t>(id)] = &sema;
-}
+public:
+    struct Iterator {
+        Slots *owner;
+        std::size_t pos;
+        Entry &operator*() const { return *owner->slots_[owner->ids_[pos]]; }
+        Iterator &operator++() { ++pos; return *this; }
+        bool operator!=(const Iterator &other) const { return pos != other.pos; }
+    };
+    Iterator begin() { return {this, 0}; }
+    Iterator end() { return {this, size_}; }
+    std::size_t size() const { return size_; }
+    T *get(int id) {
+        if (id < 0 || id >= 256 || !slots_[id]) return nullptr;
+        return &slots_[id]->second;
+    }
+    bool count(int id) { return get(id) != nullptr; }
+    T &operator[](int id) {
+        if (id < 0 || id >= 256) throw std::runtime_error("invalid EE kernel object id");
+        if (!slots_[id]) {
+            const auto where = std::lower_bound(ids_.begin(), ids_.begin() + size_, id);
+            std::move_backward(where, ids_.begin() + size_, ids_.begin() + size_ + 1);
+            *where = id;
+            ++size_;
+            slots_[id].emplace(id, T{});
+        }
+        return slots_[id]->second;
+    }
+    void erase(int id) {
+        if (!get(id)) return;
+        slots_[id].reset();
+        const auto where = std::lower_bound(ids_.begin(), ids_.begin() + size_, id);
+        std::move(where + 1, ids_.begin() + size_, where);
+        --size_;
+    }
+    void clear() {
+        while (size_) slots_[ids_[--size_]].reset();
+    }
+};
 
-Semaphore *find_sema(int id) {
-    if (id >= 0 && id < 256) return g_sema_index[static_cast<std::size_t>(id)];
-    const auto it = g_semas.find(id);
-    return it == g_semas.end() ? nullptr : &it->second;
-}
+Slots<Thread> g_threads;
+Slots<Semaphore> g_semas;
+
+Semaphore *find_sema(int id) { return g_semas.get(id); }
 std::vector<Handler> g_intc_handlers;
 std::vector<Handler> g_dmac_handlers;
 std::map<int, Alarm> g_alarms;
@@ -152,7 +186,7 @@ std::uint64_t g_pace_asked = 0;
 pace::Count g_vif1_count;  // refreshes in which a VIF1 transfer ended (a drawing list the game sent): the frames the game itself submits, whatever the sign says
 
 template <typename Map>
-int lowest_free(const Map &map, int limit, int first = 1) {
+int lowest_free(Map &map, int limit, int first = 1) {
     for (int id = first; id < limit; ++id)
         if (!map.count(id)) return id;
     return -1;
@@ -162,14 +196,12 @@ std::uint32_t arg(const Cpu &c, int i) { return c.r[4 + i].w[0]; }
 void ret(Cpu &c, std::int64_t v) { c.r[2].sd[0] = v; }
 
 Thread *current() {
-    auto it = g_threads.find(g_current);
-    return it == g_threads.end() ? nullptr : &it->second;
+    return g_threads.get(g_current);
 }
 
 Thread *thread(int id) {
     if (id == 0) return current();
-    auto it = g_threads.find(id);
-    return it == g_threads.end() ? nullptr : &it->second;
+    return g_threads.get(id);
 }
 
 void make_ready(Thread &t) {
@@ -566,7 +598,9 @@ void exit_current(Cpu &c, bool remove) {
     // With no thread left that is not dormant, nothing can run again (a handler cannot start a thread), and the
     // console would idle for good. ps2sdk's startup code ends a program this way: the main thread ends with
     // ExitDeleteThread and the thread it waited for just returns.
-    if (std::all_of(g_threads.begin(), g_threads.end(), [](const auto &entry) { return entry.second.status == kDormant; })) {
+    bool all_dormant = true;
+    for (const auto &[id, other] : g_threads) all_dormant &= other.status == kDormant;
+    if (all_dormant) {
         halt("Exit");
         return;
     }
@@ -643,7 +677,6 @@ const char *syscall_name(std::uint32_t n);
 void reset() {
     g_threads.clear();
     g_semas.clear();
-    index_semas();
     g_intc_handlers.clear();
     g_dmac_handlers.clear();
     g_irq_handler.clear();
@@ -928,9 +961,9 @@ static std::string state_words(const Thread &t) {
     if (t.wait == kWaitPace) return "ready (held back a moment by the picture pace)";
     std::string out;
     if (t.wait == kWaitSema) {
-        const auto it = g_semas.find(t.wait_id);
-        if (it == g_semas.end()) std::snprintf(b, sizeof b, "waits on semaphore %d (gone)", t.wait_id);
-        else std::snprintf(b, sizeof b, "waits on semaphore %d (count %d, %zu waiting)", t.wait_id, it->second.count, it->second.waiters.size());
+        const Semaphore *sema = find_sema(t.wait_id);
+        if (!sema) std::snprintf(b, sizeof b, "waits on semaphore %d (gone)", t.wait_id);
+        else std::snprintf(b, sizeof b, "waits on semaphore %d (count %d, %zu waiting)", t.wait_id, sema->count, sema->waiters.size());
         out = b;
         const std::string rpc = sif::rpc_call_of_ee_semaphore(t.wait_id);
         if (!rpc.empty()) out += "; " + rpc;
@@ -1390,17 +1423,16 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
         const int id = lowest_free(g_semas, 256, 0);
         if (id < 0) { ret(c, -1); break; }
         g_semas[id] = s;
-        index_semas();
         ret(c, id);
         break;
     }
     case 0x41: {
-        auto it = g_semas.find(static_cast<int>(arg(c, 0)));
-        if (it == g_semas.end()) { ret(c, -1); break; }
-        for (int waiter : it->second.waiters)
+        const int id = static_cast<int>(arg(c, 0));
+        Semaphore *sema = find_sema(id);
+        if (!sema) { ret(c, -1); break; }
+        for (int waiter : sema->waiters)
             if (Thread *t = thread(waiter)) release(*t, -425);
-        g_semas.erase(it);
-        index_semas();
+        g_semas.erase(id);
         ret(c, static_cast<std::int32_t>(arg(c, 0)));
         reschedule(c);
         break;
@@ -1409,23 +1441,25 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
     case 0x43: signal_sema(c, static_cast<int>(arg(c, 0)), true); break;
     case 0x44: wait_sema(c, static_cast<int>(arg(c, 0))); break;
     case 0x45: case 0x46: {
-        auto it = g_semas.find(static_cast<int>(arg(c, 0)));
-        if (it == g_semas.end() || it->second.count <= 0) { ret(c, -1); break; }
-        --it->second.count;
-        ret(c, it->first);
+        const int id = static_cast<int>(arg(c, 0));
+        Semaphore *sema = find_sema(id);
+        if (!sema || sema->count <= 0) { ret(c, -1); break; }
+        --sema->count;
+        ret(c, id);
         break;
     }
     case 0x47: case 0x48: {
-        auto it = g_semas.find(static_cast<int>(arg(c, 0)));
-        if (it == g_semas.end()) { ret(c, -1); break; }
+        const int id = static_cast<int>(arg(c, 0));
+        Semaphore *sema = find_sema(id);
+        if (!sema) { ret(c, -1); break; }
         const std::uint32_t p = arg(c, 1);
-        st32(p + 0, static_cast<std::uint32_t>(it->second.count));
-        st32(p + 4, static_cast<std::uint32_t>(it->second.max));
-        st32(p + 8, static_cast<std::uint32_t>(it->second.init));
-        st32(p + 12, static_cast<std::uint32_t>(it->second.waiters.size()));
-        st32(p + 16, it->second.attr);
-        st32(p + 20, it->second.option);
-        ret(c, it->first);
+        st32(p + 0, static_cast<std::uint32_t>(sema->count));
+        st32(p + 4, static_cast<std::uint32_t>(sema->max));
+        st32(p + 8, static_cast<std::uint32_t>(sema->init));
+        st32(p + 12, static_cast<std::uint32_t>(sema->waiters.size()));
+        st32(p + 16, sema->attr);
+        st32(p + 20, sema->option);
+        ret(c, id);
         break;
     }
     case 0x4A: g_osd_config = ld32(arg(c, 0)); ret(c, 0); break;
@@ -1638,11 +1672,31 @@ std::function<void()> alarm_action(int id) {
     return [id]() { fire_alarm(id); };
 }
 
+template <typename T, typename F>
+void state_slots(ps2::state::Stream &s, Slots<T> &slots, F each) {
+    const std::uint32_t n = s.count(slots.size());
+    if (s.saving()) {
+        for (auto &[id, value] : slots) {
+            int key = id;
+            s.pod(key);
+            each(value);
+        }
+    } else {
+        if (n > 256) throw std::runtime_error("too many EE kernel objects");
+        slots.clear();
+        for (std::uint32_t i = 0; i < n; ++i) {
+            int key{};
+            s.pod(key);
+            each(slots[key]);
+        }
+    }
+}
+
 void state(ps2::state::Stream &s) {
     s.tag("eekern");
     if (s.saving() && (g_in_handler || !g_guest_calls.empty())) throw std::runtime_error("the EE is inside an interrupt handler");
-    s.map(g_threads);
-    s.map(g_semas, [&s](Semaphore &v) {
+    state_slots(s, g_threads, [&s](Thread &v) { s.pod(v); });
+    state_slots(s, g_semas, [&s](Semaphore &v) {
         s.pod(v.count);
         s.pod(v.max);
         s.pod(v.init);
@@ -1650,7 +1704,6 @@ void state(ps2::state::Stream &s) {
         s.pod(v.option);
         s.deque(v.waiters);
     });
-    index_semas();
     s.vec(g_intc_handlers);
     s.vec(g_dmac_handlers);
     s.map(g_alarms);

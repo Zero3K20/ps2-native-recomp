@@ -353,9 +353,17 @@ T read_slow(std::uint32_t a) {
         return v;
     }
     if (t.region == Region::Io) {
-        if constexpr (sizeof(T) == 8) return hw::read64(t.address);
+        if constexpr (sizeof(T) == 8) {
+            const std::uint64_t value = hw::read64(t.address);
+            if (t.address >= 0x10008000u && t.address < 0x1000E000u && !(t.address & 0xFFu))
+                hw::device_spin_watch(t.address, static_cast<std::uint32_t>(value));
+            return value;
+        }
         else {
             const std::uint32_t word = hw::read32(t.address & ~3u);
+            if constexpr (sizeof(T) == 4)
+                if (t.address >= 0x10008000u && t.address < 0x1000E000u && !(t.address & 0xFFu))
+                    hw::device_spin_watch(t.address, word);
             return static_cast<T>(word >> ((t.address & 3u) * 8u));
         }
     }
@@ -428,11 +436,15 @@ inline std::uint8_t *ram_mirror(std::uint32_t p) { return p < 0x10000000u ? g_ra
 // through a mirror such as 0xB0002000). God of War II's film makes about 20,000 of these accesses a frame.
 inline std::uint32_t ipu_load32(std::uint32_t p) {
     ++hw::g_slow_seq;
-    return ipu::read32(p & ~3u) >> ((p & 3u) * 8u);
+    const std::uint32_t value = ipu::read32(p & ~3u);
+    if (p == 0x10002010u) hw::device_spin_watch(p, value);
+    return value >> ((p & 3u) * 8u);
 }
 inline std::uint64_t ipu_load64(std::uint32_t p) {
     ++hw::g_slow_seq;
-    return ipu::read64(p);  // read32(p), read32(p + 4); reading a register changes nothing, so their order does not matter
+    const std::uint64_t value = ipu::read64(p);
+    if (p == 0x10002010u) hw::device_spin_watch(p, static_cast<std::uint32_t>(value));
+    return value;
 }
 inline void ipu_store32(std::uint32_t p, std::uint32_t v) {
     ++hw::g_slow_seq;

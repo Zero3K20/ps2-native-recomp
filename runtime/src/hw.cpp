@@ -381,6 +381,14 @@ struct TimerSpin {
 };
 TimerSpin g_timer_spin;
 
+struct DeviceSpin {
+    std::uint32_t address = 0, value = 0, streak = 0;
+    std::uint64_t seq = 0, slice = 0, skipped = 0;
+    std::int64_t at = 0, delta = 0;
+    RegSnapshot regs;
+};
+DeviceSpin g_device_spin;
+
 void timer_spin_watch(int n, std::uint32_t value) {
     TimerSpin &w = g_timer_spin;
     static const bool off = std::getenv("PS2_NO_SPIN_SKIP") != nullptr;
@@ -441,7 +449,48 @@ void timer_spin_watch(int n, std::uint32_t value) {
 
 }  // namespace
 
-std::uint64_t spin_skipped_cycles() { return g_spin.skipped + g_timer_spin.skipped; }
+void device_spin_watch(std::uint32_t address, std::uint32_t value) {
+    const bool ipu_busy = address == 0x10002010u && (value & 0x80000000u);
+    const bool dma_busy = address >= 0x10008000u && address < 0x1000E000u &&
+                          (address & 0xFFu) == 0 && (value & 0x100u);
+    if (!ipu_busy && !dma_busy) return;
+    static const bool off = std::getenv("PS2_NO_SPIN_SKIP") != nullptr;
+    if (off) return;
+    DeviceSpin &w = g_device_spin;
+    const std::int64_t at = slice_used();
+    const std::uint64_t slice = slice_number();
+    if (address != w.address || value != w.value || g_slow_seq != w.seq + 1 || slice != w.slice || at <= w.at) {
+        w.address = address;
+        w.value = value;
+        w.seq = g_slow_seq;
+        w.slice = slice;
+        w.at = at;
+        w.streak = 0;
+        return;
+    }
+    const std::int64_t delta = at - w.at;
+    w.seq = g_slow_seq;
+    w.at = at;
+    if (++w.streak < kSpinAfter) return;
+    if (w.streak == kSpinAfter || delta != w.delta || !same_registers(w.regs)) {
+        snapshot(w.regs);
+        w.delta = delta;
+        w.streak = kSpinAfter;
+        return;
+    }
+    if (w.streak < kSpinAfter + 2) return;
+    const std::int64_t left = g_cpu.budget;
+    std::int64_t turns = left > 1 ? (left - 1) / delta : 0;
+    turns -= turns % 4;
+    if (turns <= 0) return;
+    const std::int64_t skip = turns * delta;
+    g_cpu.budget = static_cast<std::int32_t>(left - skip);
+    w.skipped += static_cast<std::uint64_t>(skip);
+    w.at = at + skip;
+    w.streak = 0;
+}
+
+std::uint64_t spin_skipped_cycles() { return g_spin.skipped + g_timer_spin.skipped + g_device_spin.skipped; }
 
 std::uint32_t read_intc_stat() {
     const std::uint32_t value = g_intc_stat | (kernel::interruptible() ? g_intc_latched : 0u);

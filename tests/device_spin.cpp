@@ -1,0 +1,62 @@
+#include "hw.hpp"
+#include "ps2/cpu.hpp"
+#include "ps2/memory.hpp"
+#include "ps2/system.hpp"
+
+#include <cstdint>
+#include <cstdio>
+
+namespace {
+int failed = 0;
+void check(bool ok, const char *message) {
+    if (!ok) {
+        ++failed;
+        std::fprintf(stderr, "FAIL: %s\n", message);
+    }
+}
+
+void poll(std::uint32_t address, std::uint32_t mask, bool other_access, bool wide) {
+    ps2::Cpu &c = ps2::g_cpu;
+    ps2::set_budget(c, 5000);
+    const std::uint64_t before = ps2::hw::spin_skipped_cycles();
+    int reads = 0;
+    while (c.budget > 8) {
+        c.budget -= 8;
+        const std::uint64_t value = wide ? ps2::slow_ld64(address) : ps2::slow_ld32(address);
+        check((value & mask) != 0, "status stays busy");
+        if (other_access) ++ps2::hw::g_slow_seq;
+        ++reads;
+    }
+    const std::uint64_t skipped = ps2::hw::spin_skipped_cycles() - before;
+    check(c.budget >= 0, "skip stays within the slice");
+    check(other_access ? skipped == 0 : skipped > 4000 && reads < 100,
+          other_access ? "intervening access prevents skipping" : "busy loop skips most turns");
+}
+}
+
+int main() {
+    namespace hw = ps2::hw;
+    hw::reset();
+    hw::write32(0x10002000u, 0x70000001u);  // CSC without input remains busy
+    check((hw::read32(0x10002010u) & 0x80000000u) != 0, "IPU command is busy");
+    poll(0x10002010u, 0x80000000u, false, false);
+    poll(0xB0002010u, 0x80000000u, false, true);
+    poll(0x10002010u, 0x80000000u, true, false);
+
+    hw::write32(0x1000F590u, 0x10000u);  // hold DMA before starting a channel
+    hw::write32(0x1000B000u, 0x100u);
+    check((hw::read32(0x1000B000u) & 0x100u) != 0, "DMA channel is running");
+    poll(0x1000B000u, 0x100u, false, false);
+    poll(0xB000B000u, 0x100u, false, true);
+    poll(0x1000B000u, 0x100u, true, false);
+
+    ps2::set_budget(ps2::g_cpu, 5000);
+    const int budget = ps2::g_cpu.budget;
+    for (int i = 0; i < 100; ++i) {
+        (void)hw::read32(0x10002010u);
+        (void)hw::read32(0x1000B000u);
+    }
+    check(ps2::g_cpu.budget == budget, "internal device reads do not consume EE budget");
+    std::printf("device spin: %d failed\n", failed);
+    return failed ? 1 : 0;
+}
