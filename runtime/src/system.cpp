@@ -561,6 +561,8 @@ std::uint64_t scheduled_at(int event) {
     return UINT64_MAX;
 }
 
+std::uint64_t next_event_at() { return next_event_time(); }
+
 bool preempt(Cpu &c) {
     run_due_events();
     refill(c);

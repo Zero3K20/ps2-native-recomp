@@ -14,6 +14,7 @@ void state(ps2::state::Stream &s);
 void reset();
 void stats();
 bool owns(std::uint32_t a);
+bool is_chcr(std::uint32_t a);
 bool cpcond0();
 void enable_write(std::uint32_t v);
 std::uint32_t read(std::uint32_t a);

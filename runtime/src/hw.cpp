@@ -449,10 +449,11 @@ void timer_spin_watch(int n, std::uint32_t value) {
 
 }  // namespace
 
+// Guest IPU_CTRL and DMA CHCR reads can wait on asynchronous work. As with timer polling, skip only fixed-point turns,
+// and stop before either the slice boundary or an event scheduled since the slice began. Internal device reads do not call this.
 void device_spin_watch(std::uint32_t address, std::uint32_t value) {
     const bool ipu_busy = address == 0x10002010u && (value & 0x80000000u);
-    const bool dma_busy = address >= 0x10008000u && address < 0x1000E000u &&
-                          (address & 0xFFu) == 0 && (value & 0x100u);
+    const bool dma_busy = (value & 0x100u) && address >= 0x10008000u && address < 0x1000E000u && dmac::is_chcr(address);
     if (!ipu_busy && !dma_busy) return;
     static const bool off = std::getenv("PS2_NO_SPIN_SKIP") != nullptr;
     if (off) return;
@@ -482,6 +483,16 @@ void device_spin_watch(std::uint32_t address, std::uint32_t value) {
     const std::int64_t left = g_cpu.budget;
     std::int64_t turns = left > 1 ? (left - 1) / delta : 0;
     turns -= turns % 4;
+    const std::uint64_t event = next_event_at();
+    if (turns > 0 && event != UINT64_MAX && now_at(at + turns * delta) >= event) {
+        std::int64_t lo = 0, hi = turns / 4;
+        while (hi - lo > 1) {
+            const std::int64_t mid = (lo + hi) / 2;
+            if (now_at(at + mid * 4 * delta) < event) lo = mid;
+            else hi = mid;
+        }
+        turns = lo * 4;
+    }
     if (turns <= 0) return;
     const std::int64_t skip = turns * delta;
     g_cpu.budget = static_cast<std::int32_t>(left - skip);

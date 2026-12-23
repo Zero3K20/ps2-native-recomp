@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 
 namespace {
 int failed = 0;
@@ -30,8 +31,9 @@ void poll(std::uint32_t address, std::uint32_t mask, bool other_access, bool wid
     }
     const std::uint64_t skipped = ps2::hw::spin_skipped_cycles() - before;
     check(c.budget >= 0, "skip stays within the slice");
-    check(other_access || changing_register ? skipped == 0 : skipped > 4000 && reads < 100,
-          other_access || changing_register ? "changing loop prevents skipping" : "busy loop skips most turns");
+    const bool no_skip = other_access || changing_register || std::getenv("PS2_NO_SPIN_SKIP");
+    check(no_skip ? skipped == 0 : skipped > 4000 && reads < 100,
+          no_skip ? "skipping is prevented" : "busy loop skips most turns");
 }
 }
 
@@ -59,6 +61,26 @@ int main() {
         (void)hw::read32(0x1000B000u);
     }
     check(ps2::g_cpu.budget == budget, "internal device reads do not consume EE budget");
+
+    ps2::set_budget(ps2::g_cpu, 5000);
+    const auto before_unknown = hw::spin_skipped_cycles();
+    for (int i = 0; i < 100; ++i) {
+        ps2::g_cpu.budget -= 8;
+        ++hw::g_slow_seq;
+        hw::device_spin_watch(0x10008100u, 0x100u);
+    }
+    check(hw::spin_skipped_cycles() == before_unknown, "non-channel DMA address is not treated as CHCR");
+
+    ps2::set_budget(ps2::g_cpu, 5000);
+    const std::uint64_t early = ps2::now() + 800;
+    ps2::schedule(hw::kEventVblankEnd, early, [] {});
+    while (ps2::g_cpu.budget > 0) {
+        ps2::g_cpu.budget -= 8;
+        const auto skipped = hw::spin_skipped_cycles();
+        (void)ps2::slow_ld32(0x10002010u);
+        if (hw::spin_skipped_cycles() != skipped)
+            check(ps2::now() < early, "skip stays before an event scheduled during the slice");
+    }
 
     bool fired = false;
     const std::uint64_t deadline = ps2::now() + 5000;

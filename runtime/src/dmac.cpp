@@ -789,6 +789,11 @@ void enable_write(std::uint32_t v) {
 }
 
 bool owns(std::uint32_t a) { return (a >= 0x10008000u && a < 0x1000E000u) || (a >= 0x1000E000u && a < 0x1000E070u); }
+bool is_chcr(std::uint32_t a) {
+    for (std::uint32_t base : kBase)
+        if (a == base) return true;
+    return false;
+}
 
 std::uint32_t read(std::uint32_t a) {
     switch (a) {
