@@ -1526,15 +1526,26 @@ bool audio_paced() {
 constexpr double kSteerMs = 90.0;  // the sound the clock-paced game keeps waiting for the device: enough that a device taking large blocks does not dip it under the stretcher's gap guard (~45 ms with a 20 ms frame), which would stretch the sound for no reason
 
 // Waits until the performance counter reaches `target`: sleeps while more than 2 ms are left, then spins, for a frame edge within
-// a few microseconds (SDL_Delay alone wakes up to a millisecond late, which is the unevenness this is meant to remove).
+// a few microseconds. The short spin periodically yields to other host work without making every poll a scheduler syscall.
 void wait_until(std::uint64_t target) {
     const std::uint64_t frequency = SDL_GetPerformanceFrequency();
+    unsigned spins = 0;
     for (;;) {
         const std::uint64_t now = SDL_GetPerformanceCounter();
         if (now >= target) return;
         const double left_ms = static_cast<double>(target - now) * 1000.0 / static_cast<double>(frequency);
-        if (left_ms > 2.0) SDL_Delay(static_cast<Uint32>(left_ms - 1.5));
-        else std::this_thread::yield();
+        if (left_ms > 2.0) {
+            SDL_Delay(static_cast<Uint32>(left_ms - 1.5));
+            spins = 0;
+        } else if ((spins++ & 63u) == 0) {
+            std::this_thread::yield();
+        } else {
+#if defined(__i386__) || defined(__x86_64__) || defined(_M_IX86) || defined(_M_X64)
+            __builtin_ia32_pause();
+#elif defined(__aarch64__) || defined(__arm__)
+            asm volatile("yield" ::: "memory");
+#endif
+        }
     }
 }
 
