@@ -15,7 +15,7 @@ void check(bool ok, const char *message) {
     }
 }
 
-void poll(std::uint32_t address, std::uint32_t mask, bool other_access, bool wide) {
+void poll(std::uint32_t address, std::uint32_t mask, bool other_access, bool wide, bool changing_register = false) {
     ps2::Cpu &c = ps2::g_cpu;
     ps2::set_budget(c, 5000);
     const std::uint64_t before = ps2::hw::spin_skipped_cycles();
@@ -25,12 +25,13 @@ void poll(std::uint32_t address, std::uint32_t mask, bool other_access, bool wid
         const std::uint64_t value = wide ? ps2::slow_ld64(address) : ps2::slow_ld32(address);
         check((value & mask) != 0, "status stays busy");
         if (other_access) ++ps2::hw::g_slow_seq;
+        if (changing_register) ++c.r[1].w[0];
         ++reads;
     }
     const std::uint64_t skipped = ps2::hw::spin_skipped_cycles() - before;
     check(c.budget >= 0, "skip stays within the slice");
-    check(other_access ? skipped == 0 : skipped > 4000 && reads < 100,
-          other_access ? "intervening access prevents skipping" : "busy loop skips most turns");
+    check(other_access || changing_register ? skipped == 0 : skipped > 4000 && reads < 100,
+          other_access || changing_register ? "changing loop prevents skipping" : "busy loop skips most turns");
 }
 }
 
@@ -42,6 +43,7 @@ int main() {
     poll(0x10002010u, 0x80000000u, false, false);
     poll(0xB0002010u, 0x80000000u, false, true);
     poll(0x10002010u, 0x80000000u, true, false);
+    poll(0x10002010u, 0x80000000u, false, false, true);
 
     hw::write32(0x1000F590u, 0x10000u);  // hold DMA before starting a channel
     hw::write32(0x1000B000u, 0x100u);
@@ -57,6 +59,22 @@ int main() {
         (void)hw::read32(0x1000B000u);
     }
     check(ps2::g_cpu.budget == budget, "internal device reads do not consume EE budget");
+
+    bool fired = false;
+    const std::uint64_t deadline = ps2::now() + 5000;
+    ps2::schedule(hw::kEventVblankEnd, deadline, [&] {
+        fired = true;
+        hw::write32(0x10002010u, 0x40000000u);
+    });
+    ps2::set_budget(ps2::g_cpu, 5000);
+    while (ps2::g_cpu.budget > 0) {
+        ps2::g_cpu.budget -= 8;
+        (void)ps2::slow_ld32(0x10002010u);
+        check(!fired, "event does not run inside a read");
+    }
+    ps2::preempt(ps2::g_cpu);
+    check(fired && ps2::now() >= deadline && ps2::now() < deadline + 8, "skip does not pass the next event");
+    check((ps2::slow_ld32(0x10002010u) & 0x80000000u) == 0, "event clears the polled busy bit");
     std::printf("device spin: %d failed\n", failed);
     return failed ? 1 : 0;
 }

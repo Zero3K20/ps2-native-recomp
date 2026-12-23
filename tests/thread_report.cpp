@@ -13,6 +13,7 @@
 #include "ps2/cpu.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
+#include "ps2/state.hpp"
 #include "ps2/system.hpp"
 
 #include <algorithm>
@@ -103,6 +104,61 @@ void ee_part() {
     check(tid > 1, "EE: CreateThread creates a worker thread");
     syscall_with(0x22, static_cast<std::uint32_t>(tid), 0);  // StartThread
     check(c.r[29].w[0] == stack + size - 0x10u, "EE: StartThread keeps full small stack (no 0x2A0 reserve subtracted)");
+}
+
+struct MemoryState : ps2::state::Stream {
+    std::vector<std::uint8_t> data;
+    std::size_t offset = 0;
+    explicit MemoryState(bool save) : Stream(save) { set_version(10); }
+    void bytes(void *p, std::size_t n) override {
+        if (saving()) {
+            const auto *first = static_cast<const std::uint8_t *>(p);
+            data.insert(data.end(), first, first + n);
+        } else {
+            if (n > data.size() - offset) throw std::runtime_error("short test state");
+            std::memcpy(p, data.data() + offset, n);
+            offset += n;
+        }
+    }
+};
+
+void ee_slots() {
+    kernel::reset();
+    kernel::start_main_thread(kCaller, 0, 0, 0);
+    constexpr std::uint32_t sema_block = 0x1000, thread_block = 0x1200;
+    std::memset(ps2::g_ram + sema_block, 0, 24);
+    ps2::store(ps2::g_ram + sema_block + 4, 1u);
+    std::memset(ps2::g_ram + thread_block, 0, 40);
+    for (int id = 0; id < 256; ++id)
+        check(syscall_with(0x40, sema_block) == id, "EE slots: semaphore ids ascend from zero");
+    check(syscall_with(0x40, sema_block) == -1, "EE slots: semaphore limit");
+    check(syscall_with(0x41, 128) == 128, "EE slots: delete semaphore");
+    check(syscall_with(0x40, sema_block) == 128, "EE slots: lowest semaphore id reused");
+    check(syscall_with(0x45, 256) == -1, "EE slots: invalid semaphore rejected");
+    for (int id = 2; id < 256; ++id)
+        check(syscall_with(0x20, thread_block) == id, "EE slots: thread ids ascend from two");
+    check(syscall_with(0x20, thread_block) == -1, "EE slots: thread limit");
+    check(syscall_with(0x21, 100) == 100, "EE slots: delete dormant thread");
+    check(syscall_with(0x20, thread_block) == 100, "EE slots: lowest thread id reused");
+    syscall_with(0x44, 0);
+    check_has(kernel::thread_summary(), "main thread on semaphore 0 (count 0, 1 waiting)", "EE slots: waiter before save");
+
+    MemoryState saved(true);
+    kernel::state(saved);
+    kernel::reset();
+    MemoryState loaded(false);
+    loaded.data = saved.data;
+    kernel::state(loaded);
+    check_has(kernel::thread_summary(), "main thread on semaphore 0 (count 0, 1 waiting)", "EE slots: waiter restored");
+    MemoryState again(true);
+    kernel::state(again);
+    check(saved.data == again.data, "EE slots: save/load preserves ordered map-format state");
+    syscall_with(0x42, 0);
+    check(!has(kernel::thread_summary(), "every EE thread waits"), "EE slots: restored waiter can be signaled");
+    check(syscall_with(0x41, 128) == 128 && syscall_with(0x40, sema_block) == 128,
+          "EE slots: semaphore reuse after load");
+    check(syscall_with(0x21, 100) == 100 && syscall_with(0x20, thread_block) == 100,
+          "EE slots: thread reuse after load");
 }
 
 // ---- IOP -----------------------------------------------------------------------------------------------------------------
@@ -231,6 +287,7 @@ void iop_part() {
 int main(int argc, char **argv) {
     g_verbose = argc > 1 && std::strcmp(argv[1], "v") == 0;
     ee_part();
+    ee_slots();
     iop_part();
     std::printf("thread report: %d failed\n", failed);
     return failed ? 1 : 0;
