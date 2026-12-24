@@ -109,6 +109,8 @@ void GSTextureCache::RemoveAll(bool sources, bool targets, bool hash_cache)
 		m_hash_cache.clear();
 		m_hash_cache_memory_usage = 0;
 		m_hash_cache_replacement_memory_usage = 0;
+		m_hash_cache_activity = {};
+		m_hash_cache_frame = 0;
 	}
 }
 
@@ -6011,6 +6013,8 @@ void GSTextureCache::IncAge()
 	static constexpr int max_age = 3;
 	static constexpr int max_preload_age = 30;
 
+	++m_hash_cache_frame;
+
 	// You can't use m_map[page] because Source* are duplicated on several pages.
 	for (auto i = m_src.m_surfaces.begin(); i != m_src.m_surfaces.end();)
 	{
@@ -7048,6 +7052,9 @@ GSTextureCache::HashCacheEntry* GSTextureCache::LookupHashCache(const GIFRegTEX0
 	// did we find either a replacement, cached/indexed texture?
 	if (it != m_hash_cache.end())
 	{
+		if (!dump && !replace)
+			m_hash_cache_activity[TEX0.TBP0].misses = 0;
+
 		// super easy, cache hit. remove paltex if it's a replacement texture.
 		GL_CACHE("TC: HC Hit: %" PRIx64 " %" PRIx64 " R-%ux%u", key.TEX0Hash, key.CLUTHash, key.region_width, key.region_height);
 		HashCacheEntry* entry = &it->second;
@@ -7058,6 +7065,11 @@ GSTextureCache::HashCacheEntry* GSTextureCache::LookupHashCache(const GIFRegTEX0
 
 	// cache miss.
 	GL_CACHE("TC: HC Miss: %" PRIx64 " %" PRIx64 " R-%ux%u", key.TEX0Hash, key.CLUTHash, key.region_width, key.region_height);
+
+	// Successive new versions at the same address are usually streamed video.
+	// Keep them in the ordinary source cache instead of retaining every frame.
+	if (!dump && !replace && can_cache && m_hash_cache_activity[TEX0.TBP0].RecordMiss(m_hash_cache_frame))
+		return nullptr;
 
 	// check for a replacement texture with the full clut key
 	if (replace)
@@ -7114,6 +7126,10 @@ GSTextureCache::HashCacheEntry* GSTextureCache::LookupHashCache(const GIFRegTEX0
 	const int tw = region.HasX() ? region.GetWidth() : (1 << TEX0.TW);
 	const int th = region.HasY() ? region.GetHeight() : (1 << TEX0.TH);
 	const int tlevels = lod ? (GSConfig.HWMipmap ? std::min(lod->y - lod->x + 1, GSDevice::GetMipmapLevelsForSize(tw, th)) : -1) : 1;
+	if (!dump && !replace && !FitsHashCacheBudget(m_hash_cache_memory_usage,
+			static_cast<u64>(tw) * static_cast<u64>(th) * (paltex ? 1 : 4)))
+		return nullptr;
+
 	GSTexture* tex = g_gs_device->CreateTexture(tw, th, tlevels, paltex ? GSTexture::Format::UNorm8 : GSTexture::Format::Color);
 	if (!tex)
 	{

@@ -83,6 +83,10 @@ if(PS2_GS_PCSX2 AND NOT EMSCRIPTEN)
     target_link_libraries(ps2pcsx2losslogtest PRIVATE ps2pcsx2gs_flags)
     ps2_link_pcsx2_gs(ps2pcsx2losslogtest)
     target_compile_options(ps2pcsx2losslogtest PRIVATE ${GSP_TEST_FLAGS})
+    # Hash-cache streaming detection and budget, without a graphics device.
+    add_executable(ps2pcsx2preloadtest EXCLUDE_FROM_ALL tests/pcsx2_preload.cpp)
+    target_link_libraries(ps2pcsx2preloadtest PRIVATE ps2pcsx2gs_flags)
+    target_compile_options(ps2pcsx2preloadtest PRIVATE ${GSP_TEST_FLAGS})
 endif()
 
 if(NOT EMSCRIPTEN)

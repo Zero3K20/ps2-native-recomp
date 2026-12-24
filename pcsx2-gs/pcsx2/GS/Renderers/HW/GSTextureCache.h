@@ -434,12 +434,36 @@ public:
 	};
 
 protected:
+	struct HashCacheActivity
+	{
+		u32 last_frame = 0;
+		u8 misses = 0;
+
+		bool RecordMiss(u32 frame)
+		{
+			if (misses == 0 || frame - last_frame > 2)
+				misses = 1;
+			else if (frame != last_frame && misses < 3)
+				++misses;
+			last_frame = frame;
+			return misses >= 3;
+		}
+	};
+
+	static constexpr u64 HASH_CACHE_BUDGET = 512ULL * 1024 * 1024;
+	static bool FitsHashCacheBudget(u64 usage, u64 size)
+	{
+		return usage <= HASH_CACHE_BUDGET && size <= HASH_CACHE_BUDGET - usage;
+	}
+
 	PaletteMap m_palette_map;
 	SourceMap m_src;
 	u64 m_source_memory_usage = 0;
 	HashCacheMap m_hash_cache;
 	u64 m_hash_cache_memory_usage = 0;
 	u64 m_hash_cache_replacement_memory_usage = 0;
+	std::array<HashCacheActivity, MAX_BP + 1> m_hash_cache_activity = {};
+	u32 m_hash_cache_frame = 0;
 
 	FastList<Target*> m_dst[2];
 	FastList<TargetHeightElem> m_target_heights;
