@@ -3,6 +3,7 @@
 
 #include "GSTextureCache.h"
 #include "GSTextureReplacements.h"
+#include "TextureUploadTrace.h"
 #include "GSRendererHW.h"
 #include "GS/GSState.h"
 #include "GS/GSGL.h"
@@ -7045,6 +7046,10 @@ GSTextureCache::HashCacheEntry* GSTextureCache::LookupHashCache(const GIFRegTEX0
 	if (needs_second_lookup && it == m_hash_cache.end())
 		it = m_hash_cache.find(key.WithRemovedCLUTHash());
 
+	if (texture_upload_trace::active())
+		texture_upload_trace::log().decision(g_perfmon.GetFrame(), "hash-cache", TEX0.TBP0, TEX0.PSM, TEX0.TBW, 0,
+			key.TEX0Hash, it != m_hash_cache.end());
+
 	// did we find either a replacement, cached/indexed texture?
 	if (it != m_hash_cache.end())
 	{
@@ -7778,7 +7783,12 @@ void GSTextureCache::Source::Flush(u32 count, int layer, const GSOffset& off)
 			if (m_texture->Map(m, &map_r, layer))
 			{
 				rtx(mem, off, r, m.bits, m.pitch, m_TEXA);
+				const bool trace = texture_upload_trace::active();
+				const auto hash = trace ? texture_upload_trace::checksum(m.bits, m.pitch, map_r.width() * (m_palette ? 1u : 4u), map_r.height()) : 0;
 				m_texture->Unmap();
+				if (trace)
+					texture_upload_trace::log().upload(g_perfmon.GetFrame(), "source-map", m_TEX0.TBP0, m_TEX0.PSM, m_TEX0.TBW,
+						m_texture, layer, r.x, r.y, r.width(), r.height(), m_palette ? 1 : 4, hash, true);
 				continue;
 			}
 		}
@@ -7792,7 +7802,12 @@ void GSTextureCache::Source::Flush(u32 count, int layer, const GSOffset& off)
 		// need to offset if we're a region texture
 		const u8* src = s_unswizzle_buffer + (pitch * static_cast<u32>(std::max(tex_r.top - r.top, 0))) +
 		                (static_cast<u32>(std::max(tex_r.left - r.left, 0)) << (m_palette ? 0 : 2));
-		m_texture->Update(rint - tex_r.xyxy(), src, pitch, layer);
+		const bool trace = texture_upload_trace::active();
+		const auto hash = trace ? texture_upload_trace::checksum(src, pitch, rint.width() * (m_palette ? 1u : 4u), rint.height()) : 0;
+		const bool updated = m_texture->Update(rint - tex_r.xyxy(), src, pitch, layer);
+		if (trace)
+			texture_upload_trace::log().upload(g_perfmon.GetFrame(), "source-update", m_TEX0.TBP0, m_TEX0.PSM, m_TEX0.TBW,
+				m_texture, layer, rint.x, rint.y, rint.width(), rint.height(), m_palette ? 1 : 4, hash, updated);
 	}
 
 	if (count < m_write.count)
@@ -7814,7 +7829,10 @@ void GSTextureCache::Source::PreloadLevel(int level)
 	m_complete_layers |= layer_bit;
 
 	// Check whether the hash matches. Black textures will be 0, so check the valid bit.
-	if ((m_valid_hashes & layer_bit) && m_layer_hash[level] == hash)
+	const bool hit = (m_valid_hashes & layer_bit) && m_layer_hash[level] == hash;
+	if (texture_upload_trace::active())
+		texture_upload_trace::log().decision(g_perfmon.GetFrame(), "preload-hash", m_TEX0.TBP0, m_TEX0.PSM, m_TEX0.TBW, level, hash, hit);
+	if (hit)
 		return;
 
 	m_valid_hashes |= layer_bit;
@@ -9120,7 +9138,12 @@ void GSTextureCache::PreloadTexture(const GIFRegTEX0& TEX0, const GIFRegTEXA& TE
 	if (rect.eq(block_rect) && !alpha_minmax && tex->Map(map, &unoffset_rect, level))
 	{
 		rtx(mem, off, block_rect, map.bits, map.pitch, TEXA);
+		const bool trace = texture_upload_trace::active();
+		const auto hash = trace ? texture_upload_trace::checksum(map.bits, map.pitch, tw * (paltex ? 1u : 4u), th) : 0;
 		tex->Unmap();
+		if (trace)
+			texture_upload_trace::log().upload(g_perfmon.GetFrame(), "preload-map", TEX0.TBP0, TEX0.PSM, TEX0.TBW,
+				tex, level, rect.x, rect.y, tw, th, paltex ? 1 : 4, hash, true);
 
 		// Temporary, can't read the texture here so we need to come up with a smarter solution, but this will get around it being broken.
 		if (alpha_minmax)
@@ -9139,7 +9162,12 @@ void GSTextureCache::PreloadTexture(const GIFRegTEX0& TEX0, const GIFRegTEXA& TE
 		if (alpha_minmax)
 			*alpha_minmax = GSGetRGBA8AlphaMinMax(ptr, unoffset_rect.width(), unoffset_rect.height(), pitch);
 
-		tex->Update(unoffset_rect, ptr, pitch, level);
+		const bool trace = texture_upload_trace::active();
+		const auto hash = trace ? texture_upload_trace::checksum(ptr, pitch, tw * (paltex ? 1u : 4u), th) : 0;
+		const bool updated = tex->Update(unoffset_rect, ptr, pitch, level);
+		if (trace)
+			texture_upload_trace::log().upload(g_perfmon.GetFrame(), "preload-update", TEX0.TBP0, TEX0.PSM, TEX0.TBW,
+				tex, level, rect.x, rect.y, tw, th, paltex ? 1 : 4, hash, updated);
 	}
 }
 
