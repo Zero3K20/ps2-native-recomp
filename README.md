@@ -271,7 +271,8 @@ For PCSX2 renderer texture-upload investigations, put `PS2_GS_UPLOAD_LOG=1` in `
 frame, source address (`bp`), format, width, mip level, rectangle, upload path and checksum of the uploaded pixel bytes
 (excluding row padding); matching checksums suggest, but do not prove, matching data. `hash-cache` and `preload-hash`
 records show cache decisions. This traces PCSX2 texture-cache source uploads, not every GPU transfer. A game built before
-this diagnostic was added must be rebuilt.
+this diagnostic was added must be rebuilt. If the limit is reached before the scene, add `PS2_GS_UPLOAD_FROM=200`
+(or another renderer frame number) to start recording later. The renderer frame counter may reset after a GS reset.
 
 ## Your own disc
 

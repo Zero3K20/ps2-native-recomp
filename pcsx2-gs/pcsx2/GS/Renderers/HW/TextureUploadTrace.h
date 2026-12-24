@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 
 namespace texture_upload_trace {
 
@@ -21,11 +22,14 @@ inline bool enabled()
 // Hash only the meaningful bytes, not the backend's row padding.
 inline std::uint64_t checksum(const void* data, std::size_t pitch, std::size_t row_bytes, std::size_t rows)
 {
-	const auto* row = static_cast<const std::uint8_t*>(data);
+	const auto* bytes = static_cast<const std::uint8_t*>(data);
 	std::uint64_t hash = 14695981039346656037ull;
-	for (std::size_t y = 0; y < rows; ++y, row += pitch)
+	for (std::size_t y = 0; y < rows; ++y)
+	{
+		const auto* row = bytes + y * pitch;
 		for (std::size_t x = 0; x < row_bytes; ++x)
 			hash = (hash ^ row[x]) * 1099511628211ull;
+	}
 	return hash;
 }
 
@@ -38,27 +42,34 @@ struct Log
 	{
 		if (!remaining)
 			return false;
-		if (--remaining == 0)
-			std::fprintf(file, "[gs-upload] log limit reached; further records omitted\n");
+		--remaining;
 		return true;
 	}
 
-	void upload(int frame, const char* path, unsigned bp, unsigned psm, unsigned bw, const void* texture,
+	void finish()
+	{
+		if (!remaining)
+			std::fprintf(file, "[gs-upload] log limit reached; further records omitted\n");
+	}
+
+	void upload(int frame, const char* path, unsigned bp, unsigned psm, unsigned bw,
 		int layer, int x, int y, int width, int height, unsigned bytes_per_pixel, std::uint64_t hash, bool ok)
 	{
 		if (!take())
 			return;
-		std::fprintf(file, "[gs-upload] frame=%d path=%s bp=%04X psm=%02X bw=%u tex=%p layer=%d rect=%d,%d,%d,%d bpp=%u hash=%016llX ok=%d\n",
-			frame, path, bp, psm, bw, texture, layer, x, y, width, height, bytes_per_pixel,
+		std::fprintf(file, "[gs-upload] frame=%d path=%s bp=%04X psm=%02X bw=%u layer=%d rect=%d,%d,%d,%d bpp=%u hash=%016llX ok=%d\n",
+			frame, path, bp, psm, bw, layer, x, y, width, height, bytes_per_pixel,
 			static_cast<unsigned long long>(hash), ok ? 1 : 0);
+		finish();
 	}
 
-	void decision(int frame, const char* kind, unsigned bp, unsigned psm, unsigned bw, int layer, std::uint64_t hash, bool hit)
+	void decision(int frame, const char* kind, unsigned bp, unsigned psm, unsigned bw, int layer, std::uint64_t hash, bool hit, std::uint64_t clut = 0)
 	{
 		if (!take())
 			return;
-		std::fprintf(file, "[gs-upload] frame=%d path=%s bp=%04X psm=%02X bw=%u layer=%d hash=%016llX result=%s\n",
-			frame, kind, bp, psm, bw, layer, static_cast<unsigned long long>(hash), hit ? "hit" : "miss");
+		std::fprintf(file, "[gs-upload] frame=%d path=%s bp=%04X psm=%02X bw=%u layer=%d hash=%016llX clut=%016llX result=%s\n",
+			frame, kind, bp, psm, bw, layer, static_cast<unsigned long long>(hash), static_cast<unsigned long long>(clut), hit ? "hit" : "miss");
+		finish();
 	}
 };
 
@@ -68,9 +79,26 @@ inline Log& log()
 	return trace;
 }
 
-inline bool active()
+inline int start_frame(const char* value)
 {
-	return enabled() && log().remaining != 0;
+	int frame = 0;
+	if (!value || !*value)
+		return 0;
+	for (; *value; ++value)
+	{
+		if (*value < '0' || *value > '9' || frame > (std::numeric_limits<int>::max() - (*value - '0')) / 10)
+			return 0;
+		frame = frame * 10 + (*value - '0');
+	}
+	return frame;
+}
+
+inline bool active(int frame)
+{
+	if (!enabled())
+		return false;
+	static const int start = start_frame(std::getenv("PS2_GS_UPLOAD_FROM"));
+	return frame >= start && log().remaining != 0;
 }
 
 } // namespace texture_upload_trace
