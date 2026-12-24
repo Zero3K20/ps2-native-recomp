@@ -7053,7 +7053,7 @@ GSTextureCache::HashCacheEntry* GSTextureCache::LookupHashCache(const GIFRegTEX0
 	if (it != m_hash_cache.end())
 	{
 		if (!dump && !replace)
-			m_hash_cache_activity[TEX0.TBP0].misses = 0;
+			m_hash_cache_activity[TEX0.TBP0].RecordHit();
 
 		// super easy, cache hit. remove paltex if it's a replacement texture.
 		GL_CACHE("TC: HC Hit: %" PRIx64 " %" PRIx64 " R-%ux%u", key.TEX0Hash, key.CLUTHash, key.region_width, key.region_height);

@@ -448,8 +448,11 @@ protected:
 			last_frame = frame;
 			return misses >= 3;
 		}
+
+		void RecordHit() { misses = 0; }
 	};
 
+	// GetMemUsage() accounts for the base level only, not the mip chain.
 	static constexpr u64 HASH_CACHE_BUDGET = 512ULL * 1024 * 1024;
 	static bool FitsHashCacheBudget(u64 usage, u64 size)
 	{

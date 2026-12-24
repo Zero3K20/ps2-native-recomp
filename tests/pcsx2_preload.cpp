@@ -26,7 +26,7 @@ int main() {
     check("third frame streams", stream.RecordMiss(12));
     check("continued stream", stream.RecordMiss(13));
     check("quiet period resets streaming", !stream.RecordMiss(16));
-    stream.misses = 0; // A hash-cache hit resets the miss history.
+    stream.RecordHit();
     check("hit resets streaming", !stream.RecordMiss(17));
 
     TestCache::HashCacheActivity wrap;
