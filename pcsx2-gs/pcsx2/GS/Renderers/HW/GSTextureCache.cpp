@@ -4794,6 +4794,11 @@ void GSTextureCache::InvalidateVideoMem(const GSOffset& off, const GSVector4i& r
 
 			if (GSUtil::HasSharedBits(psm, s->m_TEX0.PSM))
 			{
+				if (s->m_trace_id && texture_upload_trace::active(g_perfmon.GetFrame()))
+					texture_upload_trace::log().source_event(g_perfmon.GetFrame(), "source-invalidate", s->m_trace_id,
+						s->m_TEX0.TBP0, s->m_TEX0.PSM, s->m_TEX0.TBW, 0, rect.x, rect.y, rect.width(), rect.height(),
+						bp, psm, bw, page);
+
 				bool b = bp == s->m_TEX0.TBP0;
 
 				if (!s->m_target)
@@ -6627,7 +6632,7 @@ GSTextureCache::Source* GSTextureCache::CreateSource(const GIFRegTEX0& TEX0, con
 		src->m_scale = 1.0f;
 
 		// try the hash cache
-		if ((src->m_from_hash_cache = LookupHashCache(TEX0, TEXA, paltex, clut, lod, region)) != nullptr)
+		if ((src->m_from_hash_cache = LookupHashCache(TEX0, TEXA, paltex, clut, lod, region, src->m_trace_id)) != nullptr)
 		{
 			src->m_texture = src->m_from_hash_cache->texture;
 			src->m_alpha_minmax = src->m_from_hash_cache->alpha_minmax;
@@ -6698,6 +6703,14 @@ GSTextureCache::Source* GSTextureCache::CreateSource(const GIFRegTEX0& TEX0, con
 	{
 		src->SetPages();
 		m_src.Add(src, TEX0);
+		if (src->m_trace_id && texture_upload_trace::active(g_perfmon.GetFrame()))
+		{
+			const GSVector4i region_rect = src->m_region.GetRect(src->m_unscaled_size.x, src->m_unscaled_size.y);
+			texture_upload_trace::log().source_lifecycle(g_perfmon.GetFrame(), "source-create", src->m_trace_id,
+				src->m_TEX0.TBP0, src->m_TEX0.PSM, src->m_TEX0.TBW, src->m_unscaled_size.x, src->m_unscaled_size.y,
+				region_rect.x, region_rect.y, region_rect.width(), region_rect.height(),
+				src->m_from_hash_cache ? "hash-cache" : (src->m_from_target ? "target" : "vram"));
+		}
 	}
 
 	return src;
@@ -7005,7 +7018,7 @@ GSTextureCache::Source* GSTextureCache::CreateMergedSource(GIFRegTEX0 TEX0, GIFR
 // This really needs a better home...
 extern bool FMVstarted;
 
-GSTextureCache::HashCacheEntry* GSTextureCache::LookupHashCache(const GIFRegTEX0& TEX0, const GIFRegTEXA& TEXA, bool& paltex, const u32* clut, const GSVector2i* lod, SourceRegion region)
+GSTextureCache::HashCacheEntry* GSTextureCache::LookupHashCache(const GIFRegTEX0& TEX0, const GIFRegTEXA& TEXA, bool& paltex, const u32* clut, const GSVector2i* lod, SourceRegion region, u64 source_id)
 {
 	// don't bother hashing if we're not dumping or replacing.
 	const bool dump = GSConfig.DumpReplaceableTextures && (!FMVstarted || GSConfig.DumpTexturesWithFMVActive) &&
@@ -7131,7 +7144,7 @@ GSTextureCache::HashCacheEntry* GSTextureCache::LookupHashCache(const GIFRegTEX0
 	std::pair<u8, u8> alpha_minmax = {0u, 255u};
 
 	// upload base level
-	PreloadTexture(TEX0, TEXA, region, g_gs_renderer->m_mem, paltex, tex, 0, compute_alpha_minmax ? &alpha_minmax : nullptr);
+	PreloadTexture(TEX0, TEXA, region, g_gs_renderer->m_mem, paltex, tex, 0, compute_alpha_minmax ? &alpha_minmax : nullptr, source_id);
 
 	// upload mips if present
 	if (lod)
@@ -7142,7 +7155,7 @@ GSTextureCache::HashCacheEntry* GSTextureCache::LookupHashCache(const GIFRegTEX0
 			const GIFRegTEX0 MIP_TEX0{g_gs_renderer->GetTex0Layer(basemip + mip)};
 			std::pair<u8, u8> mip_alpha_minmax;
 			PreloadTexture(MIP_TEX0, TEXA, region.AdjustForMipmap(mip), g_gs_renderer->m_mem, paltex, tex, mip,
-				compute_alpha_minmax ? &mip_alpha_minmax : nullptr);
+				compute_alpha_minmax ? &mip_alpha_minmax : nullptr, source_id);
 			if (compute_alpha_minmax)
 			{
 				alpha_minmax.first = std::min(alpha_minmax.first, mip_alpha_minmax.first);
@@ -7544,10 +7557,20 @@ GSTextureCache::Source::Source(const GIFRegTEX0& TEX0, const GIFRegTEXA& TEXA)
 {
 	m_TEX0 = TEX0;
 	m_TEXA = TEXA;
+	if (texture_upload_trace::enabled())
+		m_trace_id = texture_upload_trace::next_source_id();
 }
 
 GSTextureCache::Source::~Source()
 {
+	if (m_trace_id && texture_upload_trace::active(g_perfmon.GetFrame()))
+	{
+		const GSVector4i region_rect = m_region.GetRect(m_unscaled_size.x, m_unscaled_size.y);
+		texture_upload_trace::log().source_lifecycle(g_perfmon.GetFrame(), "source-remove", m_trace_id,
+			m_TEX0.TBP0, m_TEX0.PSM, m_TEX0.TBW, m_unscaled_size.x, m_unscaled_size.y,
+			region_rect.x, region_rect.y, region_rect.width(), region_rect.height(), "removed");
+	}
+
 	_aligned_free(m_write.rect);
 
 	// Shared textures are pointers copy. Therefore no allocation
@@ -7599,6 +7622,11 @@ void GSTextureCache::Source::Update(const GSVector4i& rect, int level)
 
 	if (m_target || m_from_hash_cache || (m_complete_layers & (1u << level)))
 		return;
+
+	if (m_trace_id && texture_upload_trace::active(g_perfmon.GetFrame()))
+		texture_upload_trace::log().source_event(g_perfmon.GetFrame(), "source-update", m_trace_id,
+			m_TEX0.TBP0, m_TEX0.PSM, m_TEX0.TBW, level, rect.x, rect.y, rect.width(), rect.height(),
+			0, 0, 0, std::numeric_limits<unsigned>::max());
 
 	if (CanPreload())
 	{
@@ -7788,7 +7816,8 @@ void GSTextureCache::Source::Flush(u32 count, int layer, const GSOffset& off)
 				m_texture->Unmap();
 				if (trace)
 					texture_upload_trace::log().upload(g_perfmon.GetFrame(), "source-map", m_TEX0.TBP0, m_TEX0.PSM, m_TEX0.TBW,
-						layer, r.x, r.y, r.width(), r.height(), m_palette ? 1 : 4, hash, true);
+						m_trace_id, layer, r.x, r.y, r.width(), r.height(), map_r.x, map_r.y,
+						m_palette ? 1 : 4, hash, true);
 				continue;
 			}
 		}
@@ -7804,10 +7833,12 @@ void GSTextureCache::Source::Flush(u32 count, int layer, const GSOffset& off)
 		                (static_cast<u32>(std::max(tex_r.left - r.left, 0)) << (m_palette ? 0 : 2));
 		const bool trace = texture_upload_trace::active(g_perfmon.GetFrame());
 		const auto hash = trace ? texture_upload_trace::checksum(src, pitch, rint.width() * (m_palette ? 1u : 4u), rint.height()) : 0;
-		const bool updated = m_texture->Update(rint - tex_r.xyxy(), src, pitch, layer);
+		const GSVector4i dest_rect(rint - tex_r.xyxy());
+		const bool updated = m_texture->Update(dest_rect, src, pitch, layer);
 		if (trace)
 			texture_upload_trace::log().upload(g_perfmon.GetFrame(), "source-update", m_TEX0.TBP0, m_TEX0.PSM, m_TEX0.TBW,
-				layer, rint.x, rint.y, rint.width(), rint.height(), m_palette ? 1 : 4, hash, updated);
+				m_trace_id, layer, rint.x, rint.y, rint.width(), rint.height(), dest_rect.x, dest_rect.y,
+				m_palette ? 1 : 4, hash, updated);
 	}
 
 	if (count < m_write.count)
@@ -7842,13 +7873,13 @@ void GSTextureCache::Source::PreloadLevel(int level)
 	if (!m_valid_alpha_minmax)
 	{
 		PreloadTexture(m_TEX0, m_TEXA, m_region.AdjustForMipmap(level), g_gs_renderer->m_mem, m_palette != nullptr,
-			m_texture, level, nullptr);
+			m_texture, level, nullptr, m_trace_id);
 	}
 	else
 	{
 		std::pair<u8, u8> mip_alpha_minmax;
 		PreloadTexture(m_TEX0, m_TEXA, m_region.AdjustForMipmap(level), g_gs_renderer->m_mem, m_palette != nullptr,
-			m_texture, level, &mip_alpha_minmax);
+			m_texture, level, &mip_alpha_minmax, m_trace_id);
 		// The entire alpha is always recalculated
 		m_alpha_minmax.first = std::min(m_alpha_minmax.first, mip_alpha_minmax.first);
 		m_alpha_minmax.second = std::max(m_alpha_minmax.second, mip_alpha_minmax.second);
@@ -9111,7 +9142,7 @@ GSTextureCache::HashType GSTextureCache::HashTexture(const GIFRegTEX0& TEX0, con
 }
 
 void GSTextureCache::PreloadTexture(const GIFRegTEX0& TEX0, const GIFRegTEXA& TEXA, SourceRegion region, GSLocalMemory& mem,
-	bool paltex, GSTexture* tex, u32 level, std::pair<u8, u8>* alpha_minmax)
+	bool paltex, GSTexture* tex, u32 level, std::pair<u8, u8>* alpha_minmax, u64 source_id)
 {
 	// m_TEX0 is adjusted for mips (messy, should be changed).
 	const GSLocalMemory::psm_t& psm = GSLocalMemory::m_psm[TEX0.PSM];
@@ -9143,7 +9174,7 @@ void GSTextureCache::PreloadTexture(const GIFRegTEX0& TEX0, const GIFRegTEXA& TE
 		tex->Unmap();
 		if (trace)
 			texture_upload_trace::log().upload(g_perfmon.GetFrame(), "preload-map", TEX0.TBP0, TEX0.PSM, TEX0.TBW,
-				level, rect.x, rect.y, tw, th, paltex ? 1 : 4, hash, true);
+				source_id, level, rect.x, rect.y, tw, th, 0, 0, paltex ? 1 : 4, hash, true);
 
 		// Temporary, can't read the texture here so we need to come up with a smarter solution, but this will get around it being broken.
 		if (alpha_minmax)
@@ -9167,7 +9198,7 @@ void GSTextureCache::PreloadTexture(const GIFRegTEX0& TEX0, const GIFRegTEXA& TE
 		const bool updated = tex->Update(unoffset_rect, ptr, pitch, level);
 		if (trace)
 			texture_upload_trace::log().upload(g_perfmon.GetFrame(), "preload-update", TEX0.TBP0, TEX0.PSM, TEX0.TBW,
-				level, rect.x, rect.y, tw, th, paltex ? 1 : 4, hash, updated);
+				source_id, level, rect.x, rect.y, tw, th, 0, 0, paltex ? 1 : 4, hash, updated);
 	}
 }
 

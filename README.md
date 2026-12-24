@@ -267,12 +267,15 @@ prints. Checked on CachyOS with an NVIDIA graphics card.
 
 For PCSX2 renderer texture-upload investigations, put `PS2_GS_UPLOAD_LOG=1` in `switches.txt` beside the game's
 `keys.ini`, then restart the game and reproduce the scene. The normal log in `saves/logs/` receives up to 20,000
-`[gs-upload]` records. Remove the switch afterward: checksumming and logging can slow the game. Records identify the GS
-frame, source address (`bp`), format, width, mip level, rectangle, upload path and checksum of the uploaded pixel bytes
-(excluding row padding); matching checksums suggest, but do not prove, matching data. `hash-cache` and `preload-hash`
-records show cache decisions. This traces PCSX2 texture-cache source uploads, not every GPU transfer. A game built before
-this diagnostic was added must be rebuilt. If the limit is reached before the scene, add `PS2_GS_UPLOAD_FROM=200`
-(or another renderer frame number) to start recording later. The renderer frame counter may reset after a GS reset.
+`[gs-upload]` records. Remove the switch afterward: checksumming and logging can slow the game. Upload records include
+the GS source address (`bp`), format, mip level, source rectangle, GPU texture destination (`dest`), source ID (`sid`)
+and checksum of uploaded pixel bytes (excluding row padding); matching checksums suggest, but do not prove, matching
+data. `source-create` and `source-remove` records describe each source ID's lifetime, texture size, GS region and
+backing (VRAM, target or hash cache). `source-update` records show requested source updates, and `source-invalidate`
+records identify the GS write and page that invalidated a source. `hash-cache` and `preload-hash` records show cache
+decisions. This traces PCSX2 texture-cache source uploads, not every GPU transfer. A game built before this diagnostic
+was added must be rebuilt. If the limit is reached before the scene, add `PS2_GS_UPLOAD_FROM=200` (or another renderer
+frame number) to start recording later. The renderer frame counter may reset after a GS reset.
 
 ## Your own disc
 
