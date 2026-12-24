@@ -6630,7 +6630,9 @@ GSTextureCache::Source* GSTextureCache::CreateSource(const GIFRegTEX0& TEX0, con
 		src->m_scale = 1.0f;
 
 		// try the hash cache
-		if ((src->m_from_hash_cache = LookupHashCache(TEX0, TEXA, paltex, clut, lod, region)) != nullptr)
+		src->m_from_hash_cache = LookupHashCache(TEX0, TEXA, paltex, clut, lod, region);
+		src->m_streaming = m_hash_cache_activity[TEX0.TBP0].IsStreaming();
+		if (src->m_from_hash_cache != nullptr)
 		{
 			src->m_texture = src->m_from_hash_cache->texture;
 			src->m_alpha_minmax = src->m_from_hash_cache->alpha_minmax;

@@ -316,6 +316,7 @@ public:
 		bool m_target = false;
 		bool m_target_direct = false;
 		bool m_repeating = false;
+		bool m_streaming = false;
 		bool m_valid_alpha_minmax = false;
 		std::pair<u8, u8> m_alpha_minmax = {0u, 255u};
 		std::vector<GSVector2i>* m_p2t = nullptr;
@@ -335,7 +336,7 @@ public:
 		Source(const GIFRegTEX0& TEX0, const GIFRegTEXA& TEXA);
 		virtual ~Source();
 
-		__fi bool CanPreload() const { return CanPreloadTextureSize(m_TEX0.TW, m_TEX0.TH); }
+		__fi bool CanPreload() const { return !m_streaming && CanPreloadTextureSize(m_TEX0.TW, m_TEX0.TH); }
 		__fi bool IsFromTarget() const { return m_target; }
 		bool IsPaletteFormat() const;
 
@@ -449,6 +450,7 @@ protected:
 			return misses >= 3;
 		}
 
+		bool IsStreaming() const { return misses >= 3; }
 		void RecordHit() { misses = 0; }
 	};
 

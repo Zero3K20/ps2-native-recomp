@@ -24,9 +24,11 @@ int main() {
     check("same frame counts once", !stream.RecordMiss(10));
     check("second frame is cached", !stream.RecordMiss(11));
     check("third frame streams", stream.RecordMiss(12));
+    check("streaming detected after three versions", stream.IsStreaming());
     check("continued stream", stream.RecordMiss(13));
     check("quiet period resets streaming", !stream.RecordMiss(16));
     stream.RecordHit();
+    check("cache hit clears streaming state", !stream.IsStreaming());
     check("hit resets streaming", !stream.RecordMiss(17));
 
     TestCache::HashCacheActivity wrap;
