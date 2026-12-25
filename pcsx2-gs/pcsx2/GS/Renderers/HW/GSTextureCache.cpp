@@ -10,6 +10,7 @@
 #include "GS/GSPerfMon.h"
 #include "GS/GSUtil.h"
 #include "GS/GSXXH.h"
+#include "ps2/pace.hpp"
 
 #include "common/Console.h"
 #include "common/BitUtils.h"
@@ -110,7 +111,6 @@ void GSTextureCache::RemoveAll(bool sources, bool targets, bool hash_cache)
 		m_hash_cache.clear();
 		m_hash_cache_memory_usage = 0;
 		m_hash_cache_replacement_memory_usage = 0;
-		m_hash_cache_activity = {};
 	}
 }
 
@@ -1334,7 +1334,6 @@ GSTextureCache::Source* GSTextureCache::LookupSource(const bool is_color, const 
 	GSTexture* const gpu_clut = (psm_s.pal > 0) ? g_gs_renderer->m_mem.m_clut.GetGPUTexture() : nullptr;
 
 	SourceRegion region = SourceRegion::Create(TEX0, CLAMP);
-	m_hash_cache_activity[TEX0.TBP0].RecordUse(g_perfmon.GetFrame(), TEX0, region.bits);
 
 	// Prevent everything going to rubbish if a game somehow sends a TW/TH above 10, and region isn't being used.
 	if ((TEX0.TW > 10 && !region.HasX()) || (TEX0.TH > 10 && !region.HasY()))
@@ -1366,6 +1365,9 @@ GSTextureCache::Source* GSTextureCache::LookupSource(const bool is_color, const 
 	}
 	if (!src)
 		src = FindSourceInMap(TEX0, TEXA, psm_s, clut, gpu_clut, compare_lod, region, is_fixed_tex0, m_src.m_map[lookup_page], CLAMP, r);
+
+	if (src)
+		src->m_fmv_texture = ps2::pace::film_active && IsVideoTextureSize(TEX0);
 
 	if (src && src->m_from_target && GSConfig.UserHacks_TextureInsideRt >= GSTextureInRtMode::MergeTargets && GSLocalMemory::GetUnwrappedEndBlockAddress(TEX0.TBP0, TEX0.TBW, TEX0.PSM, r) > src->m_from_target->m_end_block)
 	{
@@ -6677,7 +6679,7 @@ GSTextureCache::Source* GSTextureCache::CreateSource(const GIFRegTEX0& TEX0, con
 			else if (psm.pal > 0)
 				AttachPaletteToSource(src, psm.pal, false, true);
 		}
-		src->m_streaming = m_hash_cache_activity[TEX0.TBP0].IsStreaming(g_perfmon.GetFrame(), TEX0, region.bits);
+		src->m_fmv_texture = ps2::pace::film_active && IsVideoTextureSize(TEX0);
 
 #ifdef PCSX2_DEVBUILD
 		if (GSConfig.UseDebugDevice)
@@ -6712,7 +6714,7 @@ GSTextureCache::Source* GSTextureCache::CreateSource(const GIFRegTEX0& TEX0, con
 			texture_upload_trace::log().source_lifecycle(g_perfmon.GetFrame(), "source-create", src->m_trace_id,
 				src->m_TEX0.TBP0, src->m_TEX0.PSM, src->m_TEX0.TBW, src->m_unscaled_size.x, src->m_unscaled_size.y,
 				region_rect.x, region_rect.y, region_rect.width(), region_rect.height(),
-				src->m_streaming ? "streaming" :
+				src->m_fmv_texture ? "fmv" :
 					(src->m_from_hash_cache ? "hash-cache" : (src->m_from_target ? "target" : "vram")));
 		}
 	}
@@ -7019,24 +7021,18 @@ GSTextureCache::Source* GSTextureCache::CreateMergedSource(GIFRegTEX0 TEX0, GIFR
 	return src;
 }
 
-// This really needs a better home...
-extern bool FMVstarted;
-
 GSTextureCache::HashCacheEntry* GSTextureCache::LookupHashCache(const GIFRegTEX0& TEX0, const GIFRegTEXA& TEXA, bool& paltex, const u32* clut, const GSVector2i* lod, SourceRegion region, u64 source_id)
 {
 	// don't bother hashing if we're not dumping or replacing.
-	const bool dump = GSConfig.DumpReplaceableTextures && (!FMVstarted || GSConfig.DumpTexturesWithFMVActive) &&
+	const bool dump = GSConfig.DumpReplaceableTextures &&
+		(!ps2::pace::film_active || GSConfig.DumpTexturesWithFMVActive) &&
 	                  (clut ? GSConfig.DumpPaletteTextures : GSConfig.DumpDirectTextures);
 	const bool replace = GSConfig.LoadTextureReplacements && GSTextureReplacements::HasAnyReplacementTextures();
 	bool can_cache = (TEX0.PSM >= PSMT8H && TEX0.PSM <= PSMT4HH) ? CanPreloadTextureSize(TEX0.TW, TEX0.TH) : CanCacheTextureSize(TEX0.TW, TEX0.TH);
 	if (!dump && !replace && !can_cache)
 		return nullptr;
-	HashCacheActivity& activity = m_hash_cache_activity[TEX0.TBP0];
-	if (!dump && !replace && activity.IsStreaming(g_perfmon.GetFrame(), TEX0, region.bits))
-	{
-		activity.RecordUse(g_perfmon.GetFrame(), TEX0, region.bits);
+	if (!dump && !replace && ps2::pace::film_active && IsVideoTextureSize(TEX0))
 		return nullptr;
-	}
 
 	// need the hash either for replacing, dumping or caching.
 	// if dumping/replacing is on, we compute the clut hash regardless, since replacements aren't indexed
@@ -7137,12 +7133,6 @@ GSTextureCache::HashCacheEntry* GSTextureCache::LookupHashCache(const GIFRegTEX0
 	// if this texture isn't cacheable, bail out now since we don't want to waste time preloading it
 	if (!can_cache)
 		return nullptr;
-
-	if (!dump && !replace && activity.RecordMiss(g_perfmon.GetFrame(), TEX0, region.bits, key.TEX0Hash))
-	{
-		activity.RecordUse(g_perfmon.GetFrame(), TEX0, region.bits);
-		return nullptr;
-	}
 
 	// expand/upload texture
 	const int tw = region.HasX() ? region.GetWidth() : (1 << TEX0.TW);

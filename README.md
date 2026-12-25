@@ -277,10 +277,9 @@ decisions. This traces PCSX2 texture-cache source uploads, not every GPU transfe
 was added must be rebuilt. If the limit is reached before the scene, add `PS2_GS_UPLOAD_FROM=200` (or another renderer
 frame number) to start recording later. The renderer frame counter may reset after a GS reset.
 
-The hardware texture cache treats three distinct full-texture cache misses for the same GS texture layout and region
-within two renderer frames as a streaming texture. It then stops retaining each full image in the hash cache and updates
-the live source incrementally; the classification expires after 30 unused renderer frames. This detects video-like
-texture streams from their changing contents rather than relying on game-specific video playback state.
+The hardware texture cache uses the existing IPU decode-activity signal to recognize film playback. During the active
+film window, large (at least 512×256) textures bypass full-image hash caching and update incrementally as GS memory
+changes, avoiding retention of each intermediate video image.
 
 ## Your own disc
 

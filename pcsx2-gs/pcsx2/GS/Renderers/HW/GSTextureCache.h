@@ -317,7 +317,7 @@ public:
 		bool m_target = false;
 		bool m_target_direct = false;
 		bool m_repeating = false;
-		bool m_streaming = false;
+		bool m_fmv_texture = false;
 		bool m_valid_alpha_minmax = false;
 		std::pair<u8, u8> m_alpha_minmax = {0u, 255u};
 		std::vector<GSVector2i>* m_p2t = nullptr;
@@ -337,7 +337,7 @@ public:
 		Source(const GIFRegTEX0& TEX0, const GIFRegTEXA& TEXA);
 		virtual ~Source();
 
-		__fi bool CanPreload() const { return !m_streaming && CanPreloadTextureSize(m_TEX0.TW, m_TEX0.TH); }
+		__fi bool CanPreload() const { return !m_fmv_texture && CanPreloadTextureSize(m_TEX0.TW, m_TEX0.TH); }
 		__fi bool IsFromTarget() const { return m_target; }
 		bool IsPaletteFormat() const;
 
@@ -436,57 +436,10 @@ public:
 	};
 
 protected:
-	struct HashCacheActivity
+	static bool IsVideoTextureSize(const GIFRegTEX0& TEX0)
 	{
-		static constexpr u8 STREAM_VERSION_THRESHOLD = 3;
-		static constexpr int STREAM_VERSION_FRAME_WINDOW = 2;
-		static constexpr int STREAM_IDLE_TIMEOUT = 30;
-
-		int last_frame = -1;
-		u64 last_hash = 0;
-		u64 last_region = 0;
-		u32 last_layout = 0;
-		u8 distinct_misses = 0;
-
-		static u32 Layout(const GIFRegTEX0& tex0)
-		{
-			return (tex0.TBW << 16) | (tex0.PSM << 10) | (tex0.TW << 6) |
-				(tex0.TH << 2) | (tex0.TCC << 1) | tex0.TFX;
-		}
-
-		bool RecordMiss(int frame, const GIFRegTEX0& tex0, u64 region, u64 hash)
-		{
-			const u32 layout = Layout(tex0);
-			if (last_frame < 0 || frame < last_frame || frame - last_frame > STREAM_VERSION_FRAME_WINDOW ||
-				layout != last_layout || region != last_region)
-				distinct_misses = 0;
-
-			// Several distinct cache misses in a short window indicate a changing source, not reusable content.
-			if (distinct_misses == 0 || hash != last_hash)
-			{
-				if (distinct_misses < STREAM_VERSION_THRESHOLD)
-					++distinct_misses;
-				last_hash = hash;
-				last_layout = layout;
-				last_region = region;
-			}
-
-			last_frame = frame;
-			return IsStreaming(frame, tex0, region);
-		}
-
-		bool IsStreaming(int frame, const GIFRegTEX0& tex0, u64 region) const
-		{
-			return distinct_misses >= STREAM_VERSION_THRESHOLD && frame >= last_frame &&
-				frame - last_frame <= STREAM_IDLE_TIMEOUT && Layout(tex0) == last_layout && region == last_region;
-		}
-
-		void RecordUse(int frame, const GIFRegTEX0& tex0, u64 region)
-		{
-			if (IsStreaming(frame, tex0, region))
-				last_frame = frame;
-		}
-	};
+		return (TEX0.TW >= 9 && TEX0.TH >= 8) || (TEX0.TW >= 8 && TEX0.TH >= 9);
+	}
 
 	PaletteMap m_palette_map;
 	SourceMap m_src;
@@ -494,7 +447,6 @@ protected:
 	HashCacheMap m_hash_cache;
 	u64 m_hash_cache_memory_usage = 0;
 	u64 m_hash_cache_replacement_memory_usage = 0;
-	std::array<HashCacheActivity, MAX_BP + 1> m_hash_cache_activity = {};
 
 	FastList<Target*> m_dst[2];
 	FastList<TargetHeightElem> m_target_heights;
