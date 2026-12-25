@@ -1326,7 +1326,6 @@ GSTextureCache::Source* GSTextureCache::LookupDepthSource(const bool is_depth, c
 GSTextureCache::Source* GSTextureCache::LookupSource(const bool is_color, const GIFRegTEX0& TEX0, const GIFRegTEXA& TEXA, const GIFRegCLAMP& CLAMP, const GSVector4i& r, const GSVector2i* lod, const bool possible_shuffle, const bool linear, const GIFRegFRAME& frame, bool req_color, bool req_alpha)
 {
 	GL_CACHE("TC: Lookup Source <%d,%d => %d,%d> (0x%x, %s, BW: %u, CBP: 0x%x, TW: %d, TH: %d)", r.x, r.y, r.z, r.w, TEX0.TBP0, GSUtil::GetPSMName(TEX0.PSM), TEX0.TBW, TEX0.CBP, 1 << TEX0.TW, 1 << TEX0.TH);
-	m_hash_cache_activity[TEX0.TBP0].RecordUse(g_perfmon.GetFrame());
 
 	const GSLocalMemory::psm_t& psm_s = GSLocalMemory::m_psm[TEX0.PSM];
 	//const GSLocalMemory::psm_t& cpsm = psm.pal > 0 ? GSLocalMemory::m_psm[TEX0.CPSM] : psm;
@@ -1335,6 +1334,7 @@ GSTextureCache::Source* GSTextureCache::LookupSource(const bool is_color, const 
 	GSTexture* const gpu_clut = (psm_s.pal > 0) ? g_gs_renderer->m_mem.m_clut.GetGPUTexture() : nullptr;
 
 	SourceRegion region = SourceRegion::Create(TEX0, CLAMP);
+	m_hash_cache_activity[TEX0.TBP0].RecordUse(g_perfmon.GetFrame(), TEX0, region.bits);
 
 	// Prevent everything going to rubbish if a game somehow sends a TW/TH above 10, and region isn't being used.
 	if ((TEX0.TW > 10 && !region.HasX()) || (TEX0.TH > 10 && !region.HasY()))
@@ -6677,7 +6677,7 @@ GSTextureCache::Source* GSTextureCache::CreateSource(const GIFRegTEX0& TEX0, con
 			else if (psm.pal > 0)
 				AttachPaletteToSource(src, psm.pal, false, true);
 		}
-		src->m_streaming = m_hash_cache_activity[TEX0.TBP0].IsStreaming(g_perfmon.GetFrame());
+		src->m_streaming = m_hash_cache_activity[TEX0.TBP0].IsStreaming(g_perfmon.GetFrame(), TEX0, region.bits);
 
 #ifdef PCSX2_DEVBUILD
 		if (GSConfig.UseDebugDevice)
@@ -7032,9 +7032,9 @@ GSTextureCache::HashCacheEntry* GSTextureCache::LookupHashCache(const GIFRegTEX0
 	if (!dump && !replace && !can_cache)
 		return nullptr;
 	HashCacheActivity& activity = m_hash_cache_activity[TEX0.TBP0];
-	if (!dump && !replace && activity.IsStreaming(g_perfmon.GetFrame()))
+	if (!dump && !replace && activity.IsStreaming(g_perfmon.GetFrame(), TEX0, region.bits))
 	{
-		activity.RecordUse(g_perfmon.GetFrame());
+		activity.RecordUse(g_perfmon.GetFrame(), TEX0, region.bits);
 		return nullptr;
 	}
 
@@ -7138,9 +7138,9 @@ GSTextureCache::HashCacheEntry* GSTextureCache::LookupHashCache(const GIFRegTEX0
 	if (!can_cache)
 		return nullptr;
 
-	if (!dump && !replace && activity.RecordMiss(g_perfmon.GetFrame(), key.TEX0Hash))
+	if (!dump && !replace && activity.RecordMiss(g_perfmon.GetFrame(), TEX0, region.bits, key.TEX0Hash))
 	{
-		activity.RecordUse(g_perfmon.GetFrame());
+		activity.RecordUse(g_perfmon.GetFrame(), TEX0, region.bits);
 		return nullptr;
 	}
 

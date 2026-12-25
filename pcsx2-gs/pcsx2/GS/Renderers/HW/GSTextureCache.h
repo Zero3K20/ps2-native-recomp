@@ -444,11 +444,21 @@ protected:
 
 		int last_frame = -1;
 		u64 last_hash = 0;
+		u64 last_region = 0;
+		u32 last_layout = 0;
 		u8 distinct_misses = 0;
 
-		bool RecordMiss(int frame, u64 hash)
+		static u32 Layout(const GIFRegTEX0& tex0)
 		{
-			if (last_frame < 0 || frame < last_frame || frame - last_frame > STREAM_VERSION_FRAME_WINDOW)
+			return (tex0.TBW << 16) | (tex0.PSM << 10) | (tex0.TW << 6) |
+				(tex0.TH << 2) | (tex0.TCC << 1) | tex0.TFX;
+		}
+
+		bool RecordMiss(int frame, const GIFRegTEX0& tex0, u64 region, u64 hash)
+		{
+			const u32 layout = Layout(tex0);
+			if (last_frame < 0 || frame < last_frame || frame - last_frame > STREAM_VERSION_FRAME_WINDOW ||
+				layout != last_layout || region != last_region)
 				distinct_misses = 0;
 
 			// Several distinct cache misses in a short window indicate a changing source, not reusable content.
@@ -457,20 +467,23 @@ protected:
 				if (distinct_misses < STREAM_VERSION_THRESHOLD)
 					++distinct_misses;
 				last_hash = hash;
+				last_layout = layout;
+				last_region = region;
 			}
 
 			last_frame = frame;
-			return IsStreaming(frame);
+			return IsStreaming(frame, tex0, region);
 		}
 
-		bool IsStreaming(int frame) const
+		bool IsStreaming(int frame, const GIFRegTEX0& tex0, u64 region) const
 		{
-			return distinct_misses >= STREAM_VERSION_THRESHOLD && frame >= last_frame && frame - last_frame <= STREAM_IDLE_TIMEOUT;
+			return distinct_misses >= STREAM_VERSION_THRESHOLD && frame >= last_frame &&
+				frame - last_frame <= STREAM_IDLE_TIMEOUT && Layout(tex0) == last_layout && region == last_region;
 		}
 
-		void RecordUse(int frame)
+		void RecordUse(int frame, const GIFRegTEX0& tex0, u64 region)
 		{
-			if (IsStreaming(frame))
+			if (IsStreaming(frame, tex0, region))
 				last_frame = frame;
 		}
 	};
