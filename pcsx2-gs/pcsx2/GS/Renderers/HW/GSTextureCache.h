@@ -317,6 +317,7 @@ public:
 		bool m_target = false;
 		bool m_target_direct = false;
 		bool m_repeating = false;
+		bool m_streaming = false;
 		bool m_valid_alpha_minmax = false;
 		std::pair<u8, u8> m_alpha_minmax = {0u, 255u};
 		std::vector<GSVector2i>* m_p2t = nullptr;
@@ -336,7 +337,7 @@ public:
 		Source(const GIFRegTEX0& TEX0, const GIFRegTEXA& TEXA);
 		virtual ~Source();
 
-		__fi bool CanPreload() const { return CanPreloadTextureSize(m_TEX0.TW, m_TEX0.TH); }
+		__fi bool CanPreload() const { return !m_streaming && CanPreloadTextureSize(m_TEX0.TW, m_TEX0.TH); }
 		__fi bool IsFromTarget() const { return m_target; }
 		bool IsPaletteFormat() const;
 
@@ -435,12 +436,52 @@ public:
 	};
 
 protected:
+	struct HashCacheActivity
+	{
+		static constexpr u8 STREAM_VERSION_THRESHOLD = 3;
+		static constexpr int STREAM_VERSION_FRAME_WINDOW = 2;
+		static constexpr int STREAM_IDLE_TIMEOUT = 30;
+
+		int last_frame = -1;
+		u64 last_hash = 0;
+		u8 distinct_misses = 0;
+
+		bool RecordMiss(int frame, u64 hash)
+		{
+			if (last_frame < 0 || frame < last_frame || frame - last_frame > STREAM_VERSION_FRAME_WINDOW)
+				distinct_misses = 0;
+
+			// Several distinct cache misses in a short window indicate a changing source, not reusable content.
+			if (distinct_misses == 0 || hash != last_hash)
+			{
+				if (distinct_misses < STREAM_VERSION_THRESHOLD)
+					++distinct_misses;
+				last_hash = hash;
+			}
+
+			last_frame = frame;
+			return IsStreaming(frame);
+		}
+
+		bool IsStreaming(int frame) const
+		{
+			return distinct_misses >= STREAM_VERSION_THRESHOLD && frame >= last_frame && frame - last_frame <= STREAM_IDLE_TIMEOUT;
+		}
+
+		void RecordUse(int frame)
+		{
+			if (IsStreaming(frame))
+				last_frame = frame;
+		}
+	};
+
 	PaletteMap m_palette_map;
 	SourceMap m_src;
 	u64 m_source_memory_usage = 0;
 	HashCacheMap m_hash_cache;
 	u64 m_hash_cache_memory_usage = 0;
 	u64 m_hash_cache_replacement_memory_usage = 0;
+	std::array<HashCacheActivity, MAX_BP + 1> m_hash_cache_activity = {};
 
 	FastList<Target*> m_dst[2];
 	FastList<TargetHeightElem> m_target_heights;

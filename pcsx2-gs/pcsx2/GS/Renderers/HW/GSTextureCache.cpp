@@ -110,6 +110,7 @@ void GSTextureCache::RemoveAll(bool sources, bool targets, bool hash_cache)
 		m_hash_cache.clear();
 		m_hash_cache_memory_usage = 0;
 		m_hash_cache_replacement_memory_usage = 0;
+		m_hash_cache_activity = {};
 	}
 }
 
@@ -1325,6 +1326,7 @@ GSTextureCache::Source* GSTextureCache::LookupDepthSource(const bool is_depth, c
 GSTextureCache::Source* GSTextureCache::LookupSource(const bool is_color, const GIFRegTEX0& TEX0, const GIFRegTEXA& TEXA, const GIFRegCLAMP& CLAMP, const GSVector4i& r, const GSVector2i* lod, const bool possible_shuffle, const bool linear, const GIFRegFRAME& frame, bool req_color, bool req_alpha)
 {
 	GL_CACHE("TC: Lookup Source <%d,%d => %d,%d> (0x%x, %s, BW: %u, CBP: 0x%x, TW: %d, TH: %d)", r.x, r.y, r.z, r.w, TEX0.TBP0, GSUtil::GetPSMName(TEX0.PSM), TEX0.TBW, TEX0.CBP, 1 << TEX0.TW, 1 << TEX0.TH);
+	m_hash_cache_activity[TEX0.TBP0].RecordUse(g_perfmon.GetFrame());
 
 	const GSLocalMemory::psm_t& psm_s = GSLocalMemory::m_psm[TEX0.PSM];
 	//const GSLocalMemory::psm_t& cpsm = psm.pal > 0 ? GSLocalMemory::m_psm[TEX0.CPSM] : psm;
@@ -6675,6 +6677,7 @@ GSTextureCache::Source* GSTextureCache::CreateSource(const GIFRegTEX0& TEX0, con
 			else if (psm.pal > 0)
 				AttachPaletteToSource(src, psm.pal, false, true);
 		}
+		src->m_streaming = m_hash_cache_activity[TEX0.TBP0].IsStreaming(g_perfmon.GetFrame());
 
 #ifdef PCSX2_DEVBUILD
 		if (GSConfig.UseDebugDevice)
@@ -6709,7 +6712,8 @@ GSTextureCache::Source* GSTextureCache::CreateSource(const GIFRegTEX0& TEX0, con
 			texture_upload_trace::log().source_lifecycle(g_perfmon.GetFrame(), "source-create", src->m_trace_id,
 				src->m_TEX0.TBP0, src->m_TEX0.PSM, src->m_TEX0.TBW, src->m_unscaled_size.x, src->m_unscaled_size.y,
 				region_rect.x, region_rect.y, region_rect.width(), region_rect.height(),
-				src->m_from_hash_cache ? "hash-cache" : (src->m_from_target ? "target" : "vram"));
+				src->m_streaming ? "streaming" :
+					(src->m_from_hash_cache ? "hash-cache" : (src->m_from_target ? "target" : "vram")));
 		}
 	}
 
@@ -7027,6 +7031,12 @@ GSTextureCache::HashCacheEntry* GSTextureCache::LookupHashCache(const GIFRegTEX0
 	bool can_cache = (TEX0.PSM >= PSMT8H && TEX0.PSM <= PSMT4HH) ? CanPreloadTextureSize(TEX0.TW, TEX0.TH) : CanCacheTextureSize(TEX0.TW, TEX0.TH);
 	if (!dump && !replace && !can_cache)
 		return nullptr;
+	HashCacheActivity& activity = m_hash_cache_activity[TEX0.TBP0];
+	if (!dump && !replace && activity.IsStreaming(g_perfmon.GetFrame()))
+	{
+		activity.RecordUse(g_perfmon.GetFrame());
+		return nullptr;
+	}
 
 	// need the hash either for replacing, dumping or caching.
 	// if dumping/replacing is on, we compute the clut hash regardless, since replacements aren't indexed
@@ -7127,6 +7137,12 @@ GSTextureCache::HashCacheEntry* GSTextureCache::LookupHashCache(const GIFRegTEX0
 	// if this texture isn't cacheable, bail out now since we don't want to waste time preloading it
 	if (!can_cache)
 		return nullptr;
+
+	if (!dump && !replace && activity.RecordMiss(g_perfmon.GetFrame(), key.TEX0Hash))
+	{
+		activity.RecordUse(g_perfmon.GetFrame());
+		return nullptr;
+	}
 
 	// expand/upload texture
 	const int tw = region.HasX() ? region.GetWidth() : (1 << TEX0.TW);
