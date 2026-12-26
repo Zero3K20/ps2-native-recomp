@@ -247,6 +247,22 @@ You need git, clang, CMake, Ninja, Python 3, the SDL2 development files and a Vu
 `bash scripts/setup.sh --native-only` and `bash scripts/port.sh mygame "My Game.iso" --native-only`, and run the line it
 prints. Checked on CachyOS with an NVIDIA graphics card.
 
+**Linux handhelds (experimental):** On an R36S or similar 1 GB device, use a 64-bit ARM Linux userspace (`uname -m`
+should say `aarch64`), a recent clang with C++20 `<format>`, and the dependencies above. Builds can take a long time
+and may need swap and considerable free storage. Limit compilation to one job, including setup and retries:
+
+```sh
+export PS2_JOBS=1
+bash scripts/setup.sh --native-only
+PS2_GS=cpu PS2_SDL_RENDERER=1 bash scripts/port.sh mygame "My Game.iso" --native-only
+```
+
+For the play command printed by `port.sh`, prefix it with `PS2_GS=cpu PS2_SDL_RENDERER=1` and add `--fullscreen`.
+This uses the software GS renderer and SDL presentation rather than requiring Vulkan at runtime. On a console without
+a desktop, an SDL2 build and Linux image with a working KMSDRM video driver may also need `SDL_VIDEODRIVER=kmsdrm`;
+controller, display and audio support depend on the image. This path has not been tested on R36S, and its CPU renderer
+may be too slow to play games at full speed.
+
 **macOS:** [n0madic](https://github.com/n0madic) is the macOS maintainer: builds and tests it on an Apple Silicon Mac and looks after Mac issues and pull requests. GitHub also builds every change on macOS.
 
 ## Playing
