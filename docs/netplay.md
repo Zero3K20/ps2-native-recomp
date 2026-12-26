@@ -1,6 +1,11 @@
 # Rollback netplay
 
 Rollback netplay connects two native `ps2run` instances through librats peer-to-peer channels. The host is player 1 and the joining peer is player 2. librats selects its UDP or TCP transport and supplies encrypted, authenticated peer connections.
+
+## Experimental hosted relay service
+
+`server/netplay-relay/` contains a Gitlip/Cloudflare Worker and Durable Object prototype for allocating short-lived two-player WebSocket rooms and forwarding bounded binary messages. It is not currently connected to `ps2run` and does not implement librats' transport protocol; the native runner continues to use P2P for both discovery and controller traffic. The Worker can be deployed and tested independently using the steps in its README. A native WebSocket client/transport and protocol integration are still required before this service can replace or relay in-game netplay traffic.
+
 Each peer uses its first locally attached controller; the client’s local controller is mapped to the game’s second controller
 port. Inputs are exchanged every video frame with short redundant history packets. When a remote input arrives after it was
 predicted, the runtime restores a saved machine snapshot and replays the affected frames with the corrected input.
