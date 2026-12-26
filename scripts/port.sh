@@ -4,6 +4,11 @@ if [ -z "${BASH_VERSION:-}" ] || [ "${BASH_VERSINFO:-0}" -lt 4 ]; then
   echo "this script needs bash 4 or newer, this is ${BASH_VERSION:-not bash} (macOS: brew install bash, then run it again)" >&2; exit 1
 fi
 set -euo pipefail
+ninja_jobs=
+if [ -n "${PS2_JOBS:-}" ]; then
+  case "$PS2_JOBS" in ''|*[!0-9]*|0*) echo "PS2_JOBS=$PS2_JOBS: expected a positive number" >&2; exit 2 ;; esac
+  ninja_jobs="-j$PS2_JOBS"
+fi
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # Git Bash turns a /c/dir path into C:/dir for a Windows program (cmake, ninja, clang, python), but not when the path holds an
 # apostrophe ("D:\Sam's Games"): the program then gets /c/dir and cannot find it. So such a path is handed over as C:/dir from the
@@ -143,7 +148,7 @@ portable_tools
 # An update can bring a newer translator (the app replaces recomp/ but keeps build/): ninja compiles the tools again when their
 # sources changed, about a second when nothing did. Without this, games built after an update would still use the old translator.
 if [ -f "$tools/build.ninja" ]; then
-  ninja -C "$tools" eerecomp vurecomp > "$tools/ninja-port.log" 2>&1 || { tail -n 30 "$tools/ninja-port.log" >&2; echo "building the translator tools failed" >&2; exit 1; }
+  ninja -C "$tools" $ninja_jobs eerecomp vurecomp > "$tools/ninja-port.log" 2>&1 || { tail -n 30 "$tools/ninja-port.log" >&2; echo "building the translator tools failed" >&2; exit 1; }
 fi
 mkdir -p "$game/disc" "$game/vu1" "$game/vu0" "$game/shots" "$generated"
 
@@ -163,7 +168,7 @@ else
       # is there and does the same alone, about ten times slower, when it is not (a build that failed, a tools folder from before it existed)
       if [ -f "$tools/build.ninja" ] && [ ! -x "$tools/chdunpack" ]; then
         echo "Building the disc image unpacker"
-        ninja -C "$tools" chdunpack > "$tools/ninja-chdunpack.log" 2>&1 || echo "the unpacker could not be built (see $tools/ninja-chdunpack.log): using the slower Python code"
+        ninja -C "$tools" $ninja_jobs chdunpack > "$tools/ninja-chdunpack.log" 2>&1 || echo "the unpacker could not be built (see $tools/ninja-chdunpack.log): using the slower Python code"
       fi
       if [ -x "$tools/chdunpack" ]; then
         echo "Unpacking the .chd disc image into a normal disc image (the game keeps it): this takes a few minutes"
@@ -285,11 +290,6 @@ echo "== [3/6] machine code to C++"
 touch "$game/entries.txt"
 translate
 
-ninja_jobs=
-if [ -n "${PS2_JOBS:-}" ]; then
-  case "$PS2_JOBS" in ''|*[!0-9]*|0*) echo "PS2_JOBS=$PS2_JOBS: expected a positive number" >&2; exit 2 ;; esac
-  ninja_jobs="-j$PS2_JOBS"
-fi
 . "$here/runtime.sh"
 . "$here/build_units.sh"
 

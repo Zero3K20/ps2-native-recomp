@@ -104,7 +104,7 @@ ps2_ninja() {
   shift
   log="$dir/ninja.log"
   half=$(( ${PS2_JOBS:-$(nproc 2> /dev/null || echo 4)} / 2 ))
-  [ "$half" -ge 2 ] || half=2
+  [ "$half" -ge 1 ] || half=1
   while :; do
     rc=0
     ninja -C "$dir" $jobs $keep "$@" > "$log" 2>&1 || rc=$?

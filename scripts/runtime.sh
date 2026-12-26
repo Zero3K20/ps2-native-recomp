@@ -110,7 +110,7 @@ renderer_build() {
   runtime_build "$dir" ps2pcsx2gs -DPS2_GS_PCSX2=ON -DPS2_GS_LIB= > "$dir.out" 2>&1 && { cat "$dir.out"; rm -f "$dir.out"; return 0; }
   if grep -qiE 'out of memory|bad_alloc|LLVM ERROR|frontend command failed|Stack dump|Killed|paging file|unable to execute command' "$dir/ninja.log" 2> /dev/null; then
     echo "renderer: the compiler ran into trouble, trying again with fewer files at a time"
-    ninja_jobs=-j2
+    [ "$ninja_jobs" = -j1 ] || ninja_jobs=-j2
     runtime_build "$dir" ps2pcsx2gs -DPS2_GS_PCSX2=ON -DPS2_GS_LIB= > "$dir.out" 2>&1 && { cat "$dir.out"; rm -f "$dir.out"; return 0; }
   fi
   mv -f "$dir.out" "$dir/failed.log" 2> /dev/null || true
