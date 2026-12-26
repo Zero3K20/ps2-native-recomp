@@ -834,7 +834,8 @@ int main(int argc, char **argv) {
         std::string early_disc, early_game_dir;
         for (int i = from_disc ? 1 : 2; i < argc; ++i) {
             const std::string a = argv[i];
-            if (a == "--window" || a == "--fullscreen") window_run = true;
+            if (a == "--window" || a == "--fullscreen" || a == "--netplay-host" || a == "--netplay-connect")
+                window_run = true;
             else if (a == "--frames" && i + 1 < argc) { has_max_frames = true; ++i; }
             else if (a == "--memcard" && i + 1 < argc) ps2::g_options.memcard_path = argv[++i];
             else if (a == "--quick-dir" && i + 1 < argc) ps2::g_options.quick_dir = argv[++i];
@@ -1004,10 +1005,12 @@ int main(int argc, char **argv) {
             std::fprintf(stderr, "[netplay] --run-ahead cannot be combined with netplay\n");
             return usage();
         }
-        if (!window) {
-            std::fprintf(stderr, "[netplay] rollback netplay currently requires --window for real-time pacing and controller input\n");
-            return usage();
-        }
+#ifndef PS2_WINDOW
+        std::fprintf(stderr, "[netplay] rollback netplay requires an SDL2-enabled build for real-time pacing and controller input\n");
+        return 1;
+#else
+        window = true;
+#endif
         if (!ps2::g_options.replay_path.empty() || !ps2::g_options.record_path.empty() || !ps2::g_options.presses.empty() ||
             !ps2::g_options.axis_presses.empty() || ps2::g_options.save_state_frame) {
             std::fprintf(stderr, "[netplay] --record, --replay, scripted input, and --save-state cannot be combined with netplay\n");

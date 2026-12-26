@@ -8,6 +8,8 @@ predicted, the runtime restores a saved machine snapshot and replays the affecte
 Configure the native runner with `-DPS2_NETPLAY=ON`. The default build does not fetch librats.
 To use an existing checkout, also set `-DFETCHCONTENT_SOURCE_DIR_LIBRATS=/path/to/librats` at
 commit `a1c29143a8cd82bb43a3b3067410121cfea207b1` (3.0.8). Use matching builds on both ends.
+Passing `--netplay-host` or `--netplay-connect` opens the SDL window automatically; `--window` is not required.
+An SDL2-enabled build is still needed for controller input and real-time pacing.
 
 This experimental mode uses single-threaded software graphics. The runtime takes one in-memory checkpoint
 between scheduler turns per window. Each peer waits for all inputs before committing that window. If a
@@ -68,16 +70,16 @@ when the hashes differ. The host also provides the shared RTC epoch.
 On the host:
 
 ```sh
-ps2run game.elf --disc game.iso --window --netplay-host --netplay-lobby-advertise --memcard player1.ps2
+ps2run game.elf --disc game.iso --netplay-host --netplay-lobby-advertise --memcard player1.ps2
 ```
 
 On the connecting computer, the lobby handles this automatically. For a manual connection, `--netplay-connect` accepts either
 the host’s 64-character librats PeerId or a directly reachable host name/IP address:
 
 ```sh
-ps2run game.elf --disc game.iso --window --netplay-connect <HOST_PEER_ID> --memcard player2.ps2
+ps2run game.elf --disc game.iso --netplay-connect <HOST_PEER_ID> --memcard player2.ps2
 # or, for a direct endpoint:
-ps2run game.elf --disc game.iso --window --netplay-connect 203.0.113.10 --memcard player2.ps2
+ps2run game.elf --disc game.iso --netplay-connect 203.0.113.10 --memcard player2.ps2
 ```
 
 A plain `--netplay-host` waits up to 45 seconds for a direct connection without DHT or mDNS.
@@ -86,16 +88,16 @@ must represent 2000–2099 in Japan time. The default host listening port is `28
 port on a direct-address client:
 
 ```sh
-ps2run game.elf --window --netplay-host --netplay-port 30000
-ps2run game.elf --window --netplay-connect 203.0.113.10 --netplay-port 30000
+ps2run game.elf --netplay-host --netplay-port 30000
+ps2run game.elf --netplay-connect 203.0.113.10 --netplay-port 30000
 ```
 
 The host and client negotiate the smaller requested rollback window. The default is eight frames; set a smaller window on either
 side to limit the number of frames replayed after a correction.
 
 ```sh
-ps2run game.elf --window --netplay-host --netplay-rollback 4
-ps2run game.elf --window --netplay-connect 203.0.113.10 --netplay-rollback 4
+ps2run game.elf --netplay-host --netplay-rollback 4
+ps2run game.elf --netplay-connect 203.0.113.10 --netplay-rollback 4
 ```
 
 The accepted range is 2–8 frames. Both peers should use the same setting for clarity, although the handshake negotiates the
