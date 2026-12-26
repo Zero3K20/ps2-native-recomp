@@ -34,6 +34,9 @@ export default {
     if (url.pathname === '/rooms') {
       if (request.method !== 'POST') return json(405, { error: 'Use POST.' });
       if (!authorized(request, env)) return json(401, { error: 'Room creation is not authorized.' });
+      if (!env.ROOMS || typeof env.ROOMS.idFromName !== 'function' || typeof env.ROOMS.get !== 'function') {
+        return json(503, { error: 'This deployment has no ROOMS Durable Object binding. Configure the binding and NetplayRoom migration.' });
+      }
 
       const id = crypto.randomUUID().replaceAll('-', '');
       const room = env.ROOMS.get(env.ROOMS.idFromName(id));
@@ -46,6 +49,9 @@ export default {
     if (!match) return new Response('Not found.\n', { status: 404 });
     if (request.method !== 'GET' || request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
       return json(426, { error: 'Connect to this room with a WebSocket.' });
+    }
+    if (!env.ROOMS || typeof env.ROOMS.idFromName !== 'function' || typeof env.ROOMS.get !== 'function') {
+      return json(503, { error: 'This deployment has no ROOMS Durable Object binding. Configure the binding and NetplayRoom migration.' });
     }
 
     const room = env.ROOMS.get(env.ROOMS.idFromName(match[1]));

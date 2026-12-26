@@ -1,10 +1,12 @@
 # Netplay WebSocket relay prototype
 
-This Cloudflare Worker and Durable Object pair two WebSocket clients and forward their binary messages. It is an experimental relay service that can be deployed from Gitlip or Wrangler; it is **not yet used by `ps2run`**. The native runner still uses the existing librats peer-to-peer transport. In particular, this service does not speak librats' wire protocol, and deploying it alone will not make the current in-game netplay connect through the server.
+This Cloudflare Worker and Durable Object pair two WebSocket clients and forward their binary messages. It is an experimental relay service; it is **not yet used by `ps2run`**. The native runner still uses the existing librats peer-to-peer transport. In particular, this service does not speak librats' wire protocol, and deploying it alone will not make the current in-game netplay connect through the server.
+
+Gitlip can host this only if its deployment provisions the `ROOMS` Durable Object binding and `NetplayRoom` class migration from `wrangler.jsonc`. A reported Gitlip deployment ignored both `durable_objects` and `migrations`, so that upload was not a working relay deployment. The Worker returns `503` with a configuration error when the binding is missing. There is no reliable stateless fallback: separate Worker instances cannot share room membership or forward messages to one another. Deploy directly with Wrangler if Gitlip cannot preserve these settings.
 
 ## Deploy
 
-Import or upload this directory in Gitlip, or deploy it with Wrangler. Configure a secret of at least 32 characters named `CREATE_TOKEN` before opening room creation to the Internet. For Wrangler:
+If Gitlip explicitly supports Durable Object bindings and migrations, import this directory there and verify the binding is present after deployment. Otherwise deploy it directly with Wrangler. Configure a secret of at least 32 characters named `CREATE_TOKEN` before opening room creation to the Internet. For Wrangler:
 
 ```sh
 openssl rand -hex 32
