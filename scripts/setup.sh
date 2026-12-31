@@ -13,6 +13,11 @@ EMSDK="${EMSDK:-$ROOT/tools/emsdk}"
 EMSDK_VERSION="6.0.11"
 web=1
 install_deps=0
+ninja_jobs=
+if [ -n "${PS2_JOBS:-}" ]; then
+  case "$PS2_JOBS" in ''|*[!0-9]*|0*) echo "PS2_JOBS=$PS2_JOBS: expected a positive number" >&2; exit 2 ;; esac
+  ninja_jobs="-j$PS2_JOBS"
+fi
 for arg in "$@"; do
   case "$arg" in
     --native-only) web=0 ;;
@@ -310,5 +315,5 @@ esac
 . "$ROOT/scripts/configure.sh"
 check_configuration "$ROOT/build/tools" CMAKE_BUILD_TYPE
 configure_folder "$ROOT/build/tools" CMAKE_BUILD_TYPE -DCMAKE_BUILD_TYPE=Release -DPS2_REQUIRE_SDL2=ON "${cxx_flags[@]}" || exit 1
-ninja -C "$ROOT/build/tools" eerecomp vurecomp
+ninja -C "$ROOT/build/tools" $ninja_jobs eerecomp vurecomp
 echo "== ready"

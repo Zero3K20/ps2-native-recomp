@@ -38,6 +38,7 @@ class SetupTest(unittest.TestCase):
         self.env = dict(os.environ, PATH=str(self.bin), LOG=str(self.root / 'log'), ROOT=str(self.root))
         self.env.pop('EMSDK', None)
         self.env.pop('CXX', None)
+        self.env.pop('PS2_JOBS', None)
 
     def script(self, path, body):
         path.write_text('#!/bin/bash\nset -e\n' + body)
@@ -55,6 +56,17 @@ class SetupTest(unittest.TestCase):
 
     def log(self):
         return (self.root / 'log').read_text() if (self.root / 'log').exists() else ''
+
+    def test_translator_build_respects_job_limit(self):
+        result = self.run_setup('--native-only', PS2_JOBS='1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(' -j1 eerecomp vurecomp', self.log())
+
+    def test_invalid_job_limit_stops_before_installing(self):
+        result = self.run_setup('--native-only', PS2_JOBS='0')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('expected a positive number', result.stderr)
+        self.assertEqual(self.log(), '')
 
     def test_apt_installs_missing_packages_and_rerun_is_idempotent(self):
         (self.bin / 'ninja').unlink()
